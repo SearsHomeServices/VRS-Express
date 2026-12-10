@@ -194,7 +194,9 @@ export function buildVrsAiReviewPayload(
     reason_for_call: "authorization",
     partner_id: partnerId,
     partner_name: partnerName,
-    proc_id: submission.procId ?? "",
+    // Express stores "not found" when the lookup missed; VRS AI would read it
+    // as an unknown plan and refuse the partner, so send it blank instead.
+    proc_id: /^\s*not found\s*$/i.test(submission.procId ?? "") ? "" : (submission.procId ?? "").trim(),
     appliance_type: submission.applianceKind || submission.applianceType || "",
     symptom: description,
     repair_replace_rationale: description,

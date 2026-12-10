@@ -162,6 +162,14 @@ describe("buildVrsAiReviewPayload", () => {
     expect(missingReviewFields(payload)).toEqual(expect.arrayContaining(["brand", "model_number", "customer_name"]));
   });
 
+  it("drops a \"not found\" plan id so VRS AI can route on partner_id", () => {
+    const payload = buildVrsAiReviewPayload(
+      { ...searsTicket, warrantyType: "first_american", procId: "not found" },
+      { name: "Jane Doe" },
+    );
+    expect(payload).toMatchObject({ partner_id: "FIRST_AMERICAN", proc_id: "" });
+  });
+
   it("uses the full AHS request when the ticket's AHS details are complete", () => {
     const payload = buildVrsAiReviewPayload(ahsTicket, { name: "Jane Doe" });
     expect(payload).toMatchObject({ partner_id: "AHS", brand: "Whirlpool", cta_no: "AHS-778812" });
