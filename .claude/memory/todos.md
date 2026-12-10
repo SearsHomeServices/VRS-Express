@@ -1,3 +1,9 @@
+## Open — Send to VRS AI for review (2026-12-10)
+- [x] Button + `/api/submissions/:id/vrs-ai-review` behind `VRS_AI_REVIEW_BUTTON_ENABLED` (branch feat/send-to-vrs-ai-review, local only).
+- [ ] Enable only after VRS AI deploys `hold_for_review` (ai-agent-vrs fix/vrs-review-1209); check a held call shows in the VRS AI dashboard queue.
+- [ ] Merge into the Replit workspace (may hold newer Replit Agent commits than sears/feat/ahs-tech-form-few).
+- [ ] Non-bridge tickets: VRS AI's result never comes back to Express (webhook 404s the unknown call id); decide if it should.
+
 ## Open — Stage 1 editor reports (2026-11-12)
 - [x] Technicians' failure-cause list (6) with mechanical-failure and infestation; FA "15 - 30 years".
 - [ ] VRS AI (Enzo's OK): add `_FAILURE_CAUSE_MAP` wording for mechanical-failure and infestation (router.py:344) so the agent doesn't speak the raw code.

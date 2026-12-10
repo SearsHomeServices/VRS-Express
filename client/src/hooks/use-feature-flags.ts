@@ -6,6 +6,7 @@ interface AppConfig {
   vrsBridgePhotoProxyEnabled: boolean;
   vrsAiAppEnrollEnabled?: boolean;
   vrsAiCallsEnabled?: boolean;
+  vrsAiReviewButtonEnabled?: boolean;
   ahsServiceOrderPrefill?: boolean;
   ahsHssomCustomerPrefill?: boolean;
   techApplianceDetailsEnabled?: boolean;
@@ -43,6 +44,13 @@ export function useVrsAiAppEnrollEnabled(): boolean {
 export function useVrsAiCallsEnabled(): boolean {
   const { data } = useAppConfig();
   return data?.vrsAiCallsEnabled ?? false;
+}
+
+// "Send to VRS AI for review" button on any ticket (server
+// VRS_AI_REVIEW_BUTTON_ENABLED).
+export function useVrsAiReviewButtonEnabled(): boolean {
+  const { data } = useAppConfig();
+  return data?.vrsAiReviewButtonEnabled ?? false;
 }
 
 // Built-in repair / replace calculator on Sears Protect tickets (server

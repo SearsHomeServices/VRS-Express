@@ -599,6 +599,9 @@ export type VrsAiAuthorizeResult =
       callId: string;
       state: string;
       duplicate: boolean;
+      // VRS AI's own state string before normalizeVrsProviderState (e.g.
+      // "pending_approval" for a ticket held for dashboard review).
+      rawState?: string;
     }
   | {
       kind: "rate_limited";
@@ -610,6 +613,33 @@ export type VrsAiAuthorizeResult =
       status?: number;
       message: string;
     };
+
+// FastAPI 422/4xx bodies carry `detail` (a string, an object with
+// message/fields, or pydantic's list of {loc,msg}). Short, ids and field
+// names only.
+export function describeVrsAiErrorDetail(detail: unknown): string {
+  if (typeof detail === "string") return detail.slice(0, 500);
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => {
+        const loc = Array.isArray(item?.loc) ? item.loc.filter((p: unknown) => p !== "body").join(".") : "";
+        const msg = typeof item?.msg === "string" ? item.msg : "";
+        return [loc, msg].filter(Boolean).join(": ");
+      })
+      .filter(Boolean)
+      .join("; ")
+      .slice(0, 500);
+  }
+  if (detail && typeof detail === "object") {
+    const d = detail as Record<string, unknown>;
+    const parts = [
+      typeof d.message === "string" ? d.message : typeof d.error === "string" ? d.error : "",
+      Array.isArray(d.fields) ? `fields: ${d.fields.join(", ")}` : "",
+    ].filter(Boolean);
+    return parts.join(" — ").slice(0, 500);
+  }
+  return "";
+}
 
 export function normalizeVrsProviderState(state: unknown): string {
   const active = ["queued","dialing","connected","awaiting_decision","requires_info","in_progress","reviewing"];
@@ -626,9 +656,21 @@ export async function sendVrsAuthorizeRequest(options: {
   // their V9 payload is checked with the relaxed app-origin schema.
   appOrigin?: boolean;
   fetchImpl?: typeof fetch;
+  // "Send to VRS AI for review" (server/vrs-ai-review.ts) only; every other
+  // caller leaves these unset and gets the exact behavior above/below.
+  //   extraFields: merged into the outbound body after validation
+  //     (hold_for_review / review_source).
+  //   skipSourceParse: send a best-effort payload as-is (tickets with no
+  //     bridge row); VRS AI validates it and any 422 is surfaced.
+  //   includeErrorDetail: put VRS AI's FastAPI `detail` in the failure message.
+  extraFields?: Record<string, unknown>;
+  skipSourceParse?: boolean;
+  includeErrorDetail?: boolean;
 }): Promise<VrsAiAuthorizeResult> {
   const sourceVersion = getVrsAuthorizeContractVersion(options.payload);
-  const sourcePayload = sourceVersion === "v9"
+  const sourcePayload = options.skipSourceParse
+    ? options.payload
+    : sourceVersion === "v9"
     ? (options.appOrigin
       ? vrsAuthorizeV9AppOriginOutboundSchema
       : vrsAuthorizeV9OutboundSourceSchema).parse(options.payload)
@@ -659,11 +701,16 @@ export async function sendVrsAuthorizeRequest(options: {
   // shared request type does not model; the parse above is what vouches for them.
   const outboundPayload = {
     ...sourcePayload,
+    ...(options.extraFields ?? {}),
     callback_url: callbackUrl.toString(),
     callback_secret: options.callbackSecret,
   } as VrsAuthorizeRequest;
   const endpoint = new URL("/vrs/authorize", baseUrl);
   const fetchImpl = options.fetchImpl ?? fetch;
+  // Only review sends get rawState; other callers see the result unchanged.
+  const reportRawState = Boolean(
+    options.extraFields || options.skipSourceParse || options.includeErrorDetail,
+  );
 
   try {
     const response = await fetchImpl(endpoint, {
@@ -695,6 +742,7 @@ export async function sendVrsAuthorizeRequest(options: {
         callId: body.call_id,
         state: normalizeVrsProviderState(body.state),
         duplicate: false,
+        ...(reportRawState && typeof body.state === "string" ? { rawState: body.state } : {}),
       };
     }
 
@@ -714,6 +762,7 @@ export async function sendVrsAuthorizeRequest(options: {
         callId: body.existing_call_id,
         state: normalizeVrsProviderState(body.state),
         duplicate: true,
+        ...(reportRawState && typeof body.state === "string" ? { rawState: body.state } : {}),
       };
     }
 
@@ -731,13 +780,18 @@ export async function sendVrsAuthorizeRequest(options: {
       };
     }
 
+    const detail = options.includeErrorDetail
+      ? describeVrsAiErrorDetail(body.detail)
+      : "";
     return {
       kind: "failed",
       status: response.status,
       message:
         typeof body.message === "string"
           ? body.message
-          : `VRS AI request failed with HTTP ${response.status}`,
+          : detail
+            ? `VRS AI request failed with HTTP ${response.status}: ${detail}`
+            : `VRS AI request failed with HTTP ${response.status}`,
     };
   } catch (error) {
     return {

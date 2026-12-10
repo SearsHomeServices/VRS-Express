@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added - "Send to VRS AI for review" on any ticket (2026-12-10)
+- New button on the agent ticket view, hidden unless `VRS_AI_REVIEW_BUTTON_ENABLED=true`
+  (default off). Sends the ticket to VRS AI `POST /vrs/authorize` with
+  `hold_for_review: true` and `review_source: "vrs_express"`; VRS AI holds it as
+  `pending_approval` in the VRS AI dashboard and only dials when an operator approves.
+- `GET|POST /api/submissions/:id/vrs-ai-review` (server/vrs-ai-review.ts). Tickets with
+  an undispatched bridge row go through the existing `dispatchVrsAiForSubmission`
+  (state recorded as `reviewing`); any other ticket sends a best-effort request built
+  from the ticket, and the call id goes in a staff-only note. VRS AI errors (422) and
+  the fields the ticket lacks are shown in the toast. No schema change.
+- `sendVrsAuthorizeRequest` gained optional `extraFields`, `skipSourceParse` and
+  `includeErrorDetail`; existing callers are unchanged.
+- Turn on only after VRS AI honors `hold_for_review` (ai-agent-vrs fix/vrs-review-1209);
+  an older VRS AI ignores it and dials.
+
 ### Changed - Technicians' failure-cause list; FA age up to "15 - 30 years" (2026-11-12)
 - Failure cause dropdown (technician form, Stage 1 details editor, SASHA
   request editor): Electronic Failure/power surge (`power-surge`), Customer

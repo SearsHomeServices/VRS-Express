@@ -134,6 +134,7 @@ import { VrsAiBridgePanel } from "@/components/vrs-ai-bridge-review";
 import { parseServiceOrderProduct, ServiceOrderProductText, TechApplianceDetailsBlock } from "@/components/ahs-ticket-review";
 import { techApplianceDetailsForTicket } from "@/lib/ahsReview";
 import { VrsAiBridgePhotos } from "@/components/vrs-ai-bridge-photos";
+import { VrsAiReviewButton } from "@/components/vrs-ai-review-button";
 import { useRepairReplaceCalculatorEnabled, useVrsAiCallsEnabled, useVrsBridgePhotoProxyEnabled } from "@/hooks/use-feature-flags";
 import { VrsAiPilotTable } from "@/components/vrs-ai-pilot-table";
 import { VrsAiPilotClosedReview } from "@/components/vrs-ai-pilot-closed-review";
@@ -4212,6 +4213,10 @@ export default function AgentDashboard() {
                             onOpenPhoto={async (photos, index) => openLightbox(await buildMediaUrls(photos), index)}
                             allowAhsEdit
                           />
+                          {/* Any ticket: hand it to the VRS AI dashboard for an
+                              operator to review (hidden unless
+                              VRS_AI_REVIEW_BUTTON_ENABLED). */}
+                          <VrsAiReviewButton submissionId={selectedSubmission.id} />
                           {(
                             <>
                               <div className={`grid ${isTwoStageWarranty(selectedSubmission) ? "grid-cols-3" : "grid-cols-3"} gap-3`}>
