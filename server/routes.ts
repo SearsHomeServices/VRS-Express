@@ -46,6 +46,7 @@ import {
 } from "./vrs-ai-call-result";
 import { vrsBridgeStore } from "./vrs-sasha-store";
 import { registerAhsReviewApi } from "./ahs-review-api";
+import { registerVrsAiReviewApi } from "./vrs-ai-review";
 import { registerRepairReplaceApi } from "./repair-replace-api";
 import { loadRepairReplacePrefill } from "./repair-replace-prefill";
 import { lookupWomRepairFacts } from "./services/wom-repair-facts";
@@ -96,6 +97,7 @@ import {
   isAhsHssomCustomerPrefillEnabled,
   isTechApplianceDetailsEnabled,
   isRepairReplaceCalculatorEnabled,
+  isVrsAiReviewButtonEnabled,
 } from "./featureFlags";
 import {
   registerVrsBridgePhotoProxy,
@@ -731,6 +733,7 @@ export async function registerRoutes(
       vrsBridgePhotoProxyEnabled: isVrsBridgePhotoProxyEnabled(),
       vrsAiAppEnrollEnabled: isVrsAiAppEnrollEnabled(),
       vrsAiCallsEnabled: isVrsAiCallsEnabled(),
+      vrsAiReviewButtonEnabled: isVrsAiReviewButtonEnabled(),
       ahsServiceOrderPrefill: isAhsServiceOrderPrefillEnabled(),
       ahsHssomCustomerPrefill: isAhsHssomCustomerPrefillEnabled(),
       techApplianceDetailsEnabled: isTechApplianceDetailsEnabled(),
@@ -3678,6 +3681,24 @@ export async function registerRoutes(
         type: "ticket_updated",
         payload: { submissionId: submission.id, ticketStatus: submission.ticketStatus },
       }),
+  });
+
+  // "Send to VRS AI for review" on any ticket (VRS_AI_REVIEW_BUTTON_ENABLED,
+  // default off): VRS AI holds it for an operator in its dashboard instead of
+  // dialing (server/vrs-ai-review.ts). Stage 1 Approve & Send is unchanged.
+  registerVrsAiReviewApi(app, {
+    authenticateToken,
+    requireRole,
+    isEnabled: isVrsAiReviewButtonEnabled,
+    getSubmission: (id) => storage.getSubmission(id),
+    getUser: (id) => storage.getUser(id),
+    store: vrsBridgeStore,
+    resolveConfig: () => resolveVrsStageOneBridgeConfig(process.env),
+    send: sendVrsAuthorizeRequest,
+    signObjectPhotoUrl: (objectPath) =>
+      vrsObjectStorageService.getObjectEntityReadURL(objectPath, 24 * 60 * 60),
+    getNotes: (submissionId) => storage.getSubmissionNotes(submissionId, true),
+    createNote: (note) => storage.createSubmissionNote(note),
   });
 
   // Repair / replace calculator on Sears Protect tickets: service-order

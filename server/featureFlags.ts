@@ -96,3 +96,15 @@ export function isRepairReplaceCalculatorEnabled(): boolean {
 export function isWomProductLookupEnabled(): boolean {
   return process.env.WOM_PRODUCT_LOOKUP_ENABLED === "true";
 }
+
+// "Send to VRS AI for review" button on any ticket (server/vrs-ai-review.ts).
+// Default OFF everywhere; only the exact value "true" enables it. Sends the
+// ticket to VRS AI with hold_for_review so it waits in the VRS AI dashboard
+// for an operator instead of dialing. Independent of VRS_AI_CALLS_ENABLED.
+// Still needs the bridge settings (VRS_AI_BASE_URL, VRS_AI_API_KEY,
+// VRS_AI_WEBHOOK_SECRET, callback URL; VRS_AI_PRODUCTION_ENABLED in prod).
+// Turn on only after VRS AI honors hold_for_review: an older VRS AI ignores
+// the field and dials straight away.
+export function isVrsAiReviewButtonEnabled(): boolean {
+  return process.env.VRS_AI_REVIEW_BUTTON_ENABLED === "true";
+}

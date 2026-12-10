@@ -1,3 +1,7 @@
+## 2026-12-10 — "Send to VRS AI for review" on any ticket
+- **Decision:** a flagged button (`VRS_AI_REVIEW_BUTTON_ENABLED`) sends any ticket to VRS AI with `hold_for_review: true`; VRS AI holds it for an operator in its dashboard. Bridge tickets reuse `dispatchVrsAiForSubmission` (row state `reviewing`); other tickets get a best-effort request, no bridge row, and the call id in a staff-only note. Independent of `VRS_AI_CALLS_ENABLED`; Stage 1 Approve & Send untouched.
+- **Why:** Enzo (2026-12-10) wants tickets reviewed in the VRS AI dashboard (VRS Express is being shut down) and said "any ticket". No new columns; creating bridge rows for non-AHS/FA tickets would turn on the bridge panel and Approve & Send copy for them, so they are not created.
+
 ## 2026-11-12 — Failure causes: technicians' six, two new contract values
 - **Decision:** the picklist is the technicians' six (power-surge, abuse, mechanical-failure, infestation, normal-wear, other, with their labels). `VRS_FAILURE_CAUSES` (server/vrs-sasha-contract.ts) adds mechanical-failure and infestation to the contract enum; impact, installation-error and age stay accepted (`AHS_LEGACY_FAILURE_CAUSES`) but aren't offered. FA's top age bucket is "15 - 30 years" (stores 15).
 - **Why:** Enzo (2026-11-12) chose new values over mapping them to "other". VRS AI (router.py:164) takes failure_cause as free text and maps known codes to phrases (`_FAILURE_CAUSE_MAP`, router.py:344); unknown codes pass through raw. VRS AI's usable age window is 1-40 and only AHS is age-gated.

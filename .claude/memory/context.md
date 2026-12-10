@@ -2,6 +2,7 @@
 > Last updated: 2026-10-28
 
 ## Current State
+- 2026-12-10: branch feat/send-to-vrs-ai-review (local, off sears/feat/ahs-tech-form-few c7e1dad) adds "Send to VRS AI for review" (server/vrs-ai-review.ts, client/src/components/vrs-ai-review-button.tsx), flag VRS_AI_REVIEW_BUTTON_ENABLED off by default. VRS_AI_CALLS_ENABLED has been off since 2026-11-05.
 - Platform is deployed on Replit with PostgreSQL (Neon)
 - Warranty providers: Sears Protect, AHS, First American all live
 - NLA parts entry: Split into NLA vs Available sections on submission form
