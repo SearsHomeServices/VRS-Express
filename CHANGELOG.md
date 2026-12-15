@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added - Automatic "Send to VRS AI for review" (2026-12-15)
+- New flag `VRS_AI_AUTO_REVIEW_ENABLED` (exact "true", default off). Every new AHS /
+  First American authorization ticket (technician submit, resubmission, external API
+  `POST /api/external/v1/submissions`, SASHA intake) is sent to VRS AI
+  `POST /vrs/authorize` with `hold_for_review: true, review_source: "vrs_express"` so it
+  waits in the VRS AI dashboard operator queue. Fire-and-forget; never delays the submit
+  response or the SMS. Tickets stay in the Express queue as before.
+- server/vrs-ai-auto-review.ts: eligibility, in-process idempotency, retries (none on a
+  4xx or local refusal; 429 / 5xx / timeout retried 3 times with 2s / 10s / 30s backoff),
+  a 5-minute sweeper (10 tickets, created in the last 48h, still open, no VRS AI call
+  and no "[VRS AI review]" note), and a staff note `[VRS AI review] Not sent: <reason>;
+  missing: <fields>` once per distinct refusal.
+- A ticket with no bridge row gets an app-origin `vrs_ai_calls` row carrying VRS AI's
+  call id (state `reviewing`) so results route to it (`recordAcceptedReviewCall`).
+  Held sends skip the local appliance-age gate (the VRS AI operator fills it in).
+- Results for a ticket VRS AI held for that call close it without an Express claim or
+  Stage 1 approval: `POST /api/integrations/vrs-ai/v1/call-result` (approved, and now
+  denied: rejects the ticket back to the tech with VRS AI's reason) and the signed
+  webhook. Attributed to the `VRS_EXTERNAL_API` account when nobody claimed it. Every
+  other ticket keeps the Stage 1 / claimed guard.
+- After VRS AI's result closes a held ticket, its bridge row moves from `reviewing` to
+  `approved` / `denied` (`markReviewResult`), so a later intake for the same service
+  order is not treated as a duplicate of a finished call.
+- `sendVrsAuthorizeRequest` keeps VRS AI's top-level `code` / `error` (`code` on the
+  failed result; message "VRS AI refused the request with HTTP 422 (CODE)" when the body
+  has no message or detail).
+
 ### Added - "Send to VRS AI for review" on any ticket (2026-12-10)
 - New button on the agent ticket view, hidden unless `VRS_AI_REVIEW_BUTTON_ENABLED=true`
   (default off). Sends the ticket to VRS AI `POST /vrs/authorize` with

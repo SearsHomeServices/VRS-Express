@@ -234,3 +234,8 @@
 - [ ] Sears Protect (SPHW / SP / PA) from SASHA: accept, never dispatch, send the agent's decision back to SASHA (needs SASHA's partner ids and result format)
 - [ ] Ask Enzo: dispatch enrichment fills a missing tech phone/name and attaches photos on SASHA requests. Keep, or stop it under the 'trust SASHA as sent' rule?
 - [ ] Run tests/vrs-ai-bridge-ui.test.ts where jsdom is installed (could not install locally; npm registry unreachable)
+- [x] Auto-send AHS/FA authorization tickets to VRS AI held for review (VRS_AI_AUTO_REVIEW_ENABLED, off)
+- [x] call-result accepts `state: "denied"` for tickets VRS AI held for review
+- [ ] DEV run with VRS_AI_AUTO_REVIEW_ENABLED=true: tech AHS ticket -> VRS AI dashboard -> operator approve -> call-result closes the queued Express ticket
+- [ ] call-result does not update the bridge row state (stays `reviewing`, an active state): a later SASHA intake for the same order would read as a duplicate. Mark the row terminal on a direct close
+- [ ] Ask VRS AI: does an operator's part change in the dashboard reach call-result `partId`? A part not on the Express ticket fails PART_MISMATCH (kept for safety)

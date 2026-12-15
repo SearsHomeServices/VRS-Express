@@ -41,26 +41,52 @@ const money = z
   .max(1_000_000)
   .multipleOf(0.01, "USD amounts must have at most two decimal places");
 
-export const vrsAiCallResultSchema = z
+const callResultEnvelope = {
+  version: z.literal(1),
+  eventId: requiredText("eventId", 100),
+  callId: requiredText("callId", 100),
+  submissionId: z.number().int().positive().optional(),
+  soNo: z.string().regex(/^\d{8}$/, "soNo must be 8 digits"),
+  occurredAt: z.string().datetime({ offset: true }),
+  techId: requiredText("techId", 50),
+  durationSec: z.number().int().nonnegative().optional(),
+  recordingUrl: z.string().url().optional(),
+};
+
+export const vrsAiApprovedCallResultSchema = z
   .object({
-    version: z.literal(1),
-    eventId: requiredText("eventId", 100),
-    callId: requiredText("callId", 100),
-    submissionId: z.number().int().positive().optional(),
-    soNo: z.string().regex(/^\d{8}$/, "soNo must be 8 digits"),
-    occurredAt: z.string().datetime({ offset: true }),
+    ...callResultEnvelope,
     state: z.literal("approved"),
     authNumber: requiredText("authNumber", 100),
     authorizedAmount: money,
     partId: requiredText("partId", 100),
-    techId: requiredText("techId", 50),
     partDescription: requiredText("partDescription", 500),
-    durationSec: z.number().int().nonnegative().optional(),
-    recordingUrl: z.string().url().optional(),
   })
   .strict();
 
+// A decline (VRS AI close_vrs_express_ticket_declined): no auth number or
+// amount; denyReason says why. Applied ONLY to tickets VRS AI held for
+// review (VRS_AI_AUTO_REVIEW_ENABLED, isHeldForReview below): the ticket is
+// rejected back to the technician with VRS AI's reason. Any other ticket
+// answers 409 DENIED_RESULT_NOT_APPLIED and is left for its operator.
+export const vrsAiDeniedCallResultSchema = z
+  .object({
+    ...callResultEnvelope,
+    state: z.literal("denied"),
+    denyReason: requiredText("denyReason", 2_000),
+    partId: z.string().trim().max(100).optional(),
+    partDescription: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export const vrsAiCallResultSchema = z.discriminatedUnion("state", [
+  vrsAiApprovedCallResultSchema,
+  vrsAiDeniedCallResultSchema,
+]);
+
 export type VrsAiCallResult = z.infer<typeof vrsAiCallResultSchema>;
+export type VrsAiApprovedCallResult = z.infer<typeof vrsAiApprovedCallResultSchema>;
+export type VrsAiDeniedCallResult = z.infer<typeof vrsAiDeniedCallResultSchema>;
 
 // One Express ticket that could correspond to an incoming call result.
 export interface VrsAiCallResultCandidate extends AutomatedApprovalTicket {
@@ -94,7 +120,14 @@ export interface VrsAiCallResultDependencies {
   closeTicket(input: {
     ticket: VrsAiCallResultCandidate;
     result: VrsAiCallResult;
+    // The ticket was held for review in VRS AI for this call (see below).
+    heldForReview?: boolean;
   }): Promise<CloseVrsAiTicketOutcome>;
+  // VRS_AI_AUTO_REVIEW_ENABLED: true when the ticket was sent to VRS AI with
+  // hold_for_review and VRS AI held it for this call id, so the human
+  // approval happened in the VRS AI dashboard. Such a ticket may be closed
+  // while still queued and without Stage 1 approval. Omitted: never.
+  isHeldForReview?(input: { submissionId: number; callId: string }): Promise<boolean>;
 }
 
 function normalizeTechId(value: string | null | undefined): string {
@@ -201,22 +234,36 @@ export function registerVrsAiCallResultApi(
         const candidates = await deps.loadTicketCandidates({callId:result.callId,soNo:result.soNo,techId:result.techId,boundSubmissionId:binding.submissionId ?? result.submissionId});
         const ticket = selectVrsAiCallResultTicket(candidates, result.techId, result.soNo);
         if (!ticket) return {status:404,body:{error:"TICKET_NOT_FOUND",message:`No ticket matches service order ${result.soNo} and the callback identity.`,call_id:result.callId,event_id:result.eventId}};
-        validateAutomatedApproval(ticket, result);
+        const heldForReview = deps.isHeldForReview
+          ? await deps.isHeldForReview({ submissionId: ticket.submissionId, callId: result.callId })
+          : false;
+        validateAutomatedApproval(ticket, result, { heldForReview });
+        if (result.state === "denied" && !heldForReview) {
+          return {status:409,body:{error:"DENIED_RESULT_NOT_APPLIED",message:`Ticket ${ticket.submissionId} was not held for review in VRS AI; a declined result is left for its VRS Express operator.`,submission_id:ticket.submissionId,ticket_status:ticket.ticketStatus,call_id:result.callId,event_id:result.eventId}};
+        }
         const alreadyBound = binding.submissionId === ticket.submissionId;
         if (binding.submissionId !== null && !alreadyBound) throw new VrsCallbackError("TICKET_BINDING_CONFLICT", "This event is bound to another ticket.");
-        const responseBody = (closed: boolean, authCode: string | null, notification?: unknown) => ({ok:true,closed,deduped:!closed,submission_id:ticket.submissionId,service_order:ticket.serviceOrder,ticket_status:"completed",auth_number:authCode,call_id:result.callId,event_id:result.eventId,...(notification?{notification}:{})});
+        const finalStatus = result.state === "approved" ? "completed" : "rejected";
+        const responseBody = (closed: boolean, authCode: string | null, notification?: unknown) => ({ok:true,closed,deduped:!closed,submission_id:ticket.submissionId,service_order:ticket.serviceOrder,ticket_status:finalStatus,auth_number:authCode,call_id:result.callId,event_id:result.eventId,...(notification?{notification}:{})});
         // First American tickets carry FA+MMDD+VRS+AI (dated by occurredAt, so
         // a retry expects the same code); others carry VRS AI's authNumber. An
         // FA ticket closed with the raw number before that format still counts.
-        const expectedAuthCode = vrsAiTicketAuthCode(ticket, result);
-        if (ticket.ticketStatus === "completed" && alreadyBound && (ticket.authCode === expectedAuthCode || ticket.authCode === result.authNumber) && ticket.agentNotes?.includes(buildVrsAiCallResultAgentNotes(result))) {
+        const expectedAuthCode = result.state === "approved" ? vrsAiTicketAuthCode(ticket, result) : null;
+        const appliedNotes = ticket.agentNotes?.includes(buildVrsAiCallResultAgentNotes(result));
+        if (result.state === "approved" && ticket.ticketStatus === "completed" && alreadyBound && (ticket.authCode === expectedAuthCode || ticket.authCode === result.authNumber) && appliedNotes) {
           return {status:200,body:responseBody(false,ticket.authCode,{status:"unknown",message:"Ticket was already applied; notification was not repeated."})};
         }
-        if (ticket.ticketStatus !== "pending") return {status:409,body:{error:"TICKET_NOT_CLOSABLE",message:`Ticket ${ticket.submissionId} is ${ticket.ticketStatus}; no approval was applied.`,submission_id:ticket.submissionId,ticket_status:ticket.ticketStatus,call_id:result.callId,event_id:result.eventId}};
+        if (result.state === "denied" && ticket.ticketStatus === "rejected" && alreadyBound && appliedNotes) {
+          return {status:200,body:responseBody(false,null,{status:"unknown",message:"Ticket was already applied; notification was not repeated."})};
+        }
+        // A ticket VRS AI held for review may still be waiting in the Express
+        // queue (nobody claimed it): the operator approved it in VRS AI.
+        const closable = ticket.ticketStatus === "pending" || (heldForReview && ticket.ticketStatus === "queued");
+        if (!closable) return {status:409,body:{error:"TICKET_NOT_CLOSABLE",message:`Ticket ${ticket.submissionId} is ${ticket.ticketStatus}; no ${result.state === "approved" ? "approval" : "decline"} was applied.`,submission_id:ticket.submissionId,ticket_status:ticket.ticketStatus,call_id:result.callId,event_id:result.eventId}};
         await binding.bind(ticket.submissionId);
-        const outcome = await deps.closeTicket({ticket,result});
+        const outcome = await deps.closeTicket(heldForReview ? {ticket,result,heldForReview} : {ticket,result});
         if (outcome.kind === "failed") return {status:outcome.status,body:{error:"TICKET_CLOSE_FAILED",message:outcome.message,submission_id:ticket.submissionId,call_id:result.callId,event_id:result.eventId}};
-        if (outcome.ticketStatus !== "completed" || outcome.authCode !== expectedAuthCode) throw new VrsCallbackError("UNEXPECTED_CLOSE_RESULT", "Ticket outcome does not match this authorization; operator review is required.");
+        if (outcome.ticketStatus !== finalStatus || (result.state === "approved" && outcome.authCode !== expectedAuthCode)) throw new VrsCallbackError("UNEXPECTED_CLOSE_RESULT", "Ticket outcome does not match this result; operator review is required.");
         return {status:200,body:responseBody(true,outcome.authCode,outcome.notification)};
       });
       return res.status(response.status).json(response.body);
@@ -236,6 +283,19 @@ export function registerVrsAiCallResultApi(
 export function buildVrsAiCallResultAgentNotes(
   result: VrsAiCallResult,
 ): string {
+  if (result.state === "denied") {
+    const parts = [
+      `VRS AI denied authorization (event ${result.eventId}, call ${result.callId}).`,
+      `Reason: ${result.denyReason}`,
+    ];
+    if (result.partId) {
+      parts.push(result.partDescription ? `Part ${result.partId}: ${result.partDescription}.` : `Part ${result.partId}.`);
+    }
+    parts.push(`Tech ${result.techId}.`);
+    if (typeof result.durationSec === "number") parts.push(`Call duration ${result.durationSec}s.`);
+    if (result.recordingUrl) parts.push(`Recording: ${result.recordingUrl}`);
+    return parts.join(" ");
+  }
   const parts = [
     `VRS AI approved $${result.authorizedAmount.toFixed(2)} (auth ${result.authNumber}, event ${result.eventId}, call ${result.callId}).`,
     `Part ${result.partId}: ${result.partDescription}.`,

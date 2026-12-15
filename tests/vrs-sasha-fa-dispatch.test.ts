@@ -97,6 +97,7 @@ describe("VRS AI dispatch partner_id", () => {
     expect(result).toEqual({
       kind: "failed",
       message: "Not sent to VRS AI: partner_id is missing or a placeholder",
+      refused: true,
     });
     expect(client.authorize).not.toHaveBeenCalled();
   });

@@ -169,7 +169,7 @@ describe("POST /api/integrations/vrs-ai/v1/call-result", () => {
     expect(closer.calls[0].result.durationSec).toBeUndefined();
   });
 
-  it("rejects an unknown field, a bad soNo, and a non-approved state", async () => {
+  it("rejects an unknown field, a bad soNo, an unsupported state, and a malformed decline", async () => {
     const { app, closer } = makeApp();
 
     const unknownField = await request(app)
@@ -187,12 +187,20 @@ describe("POST /api/integrations/vrs-ai/v1/call-result", () => {
     expect(badSo.status).toBe(400);
     expect(badSo.body.fields).toContain("soNo");
 
+    const partial = await request(app)
+      .post("/api/integrations/vrs-ai/v1/call-result")
+      .set("X-API-Key", API_KEY)
+      .send({ ...validCallResult, state: "partial" });
+    expect(partial.status).toBe(400);
+    expect(partial.body.fields).toContain("state");
+
+    // A decline has no auth number/amount and needs denyReason.
     const denied = await request(app)
       .post("/api/integrations/vrs-ai/v1/call-result")
       .set("X-API-Key", API_KEY)
       .send({ ...validCallResult, state: "denied" });
     expect(denied.status).toBe(400);
-    expect(denied.body.fields).toContain("state");
+    expect(denied.body.fields).toEqual(expect.arrayContaining(["denyReason", "authNumber", "authorizedAmount"]));
 
     expect(closer.calls).toHaveLength(0);
   });

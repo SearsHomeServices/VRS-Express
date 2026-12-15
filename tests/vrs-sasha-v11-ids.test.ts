@@ -295,6 +295,7 @@ describe("VRS AI 422 UNSUPPORTED_PARTNER", () => {
       kind: "failed",
       status: 422,
       message: unsupportedBody.message,
+      code: "UNSUPPORTED_PARTNER",
     });
   });
 

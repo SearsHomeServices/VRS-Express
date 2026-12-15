@@ -354,7 +354,7 @@ describe("dispatch", () => {
     ["V9 row with FAB01 plan", stored({ ...validV9AuthorizePayload, partner_id: "FA", b2b_client_id: "2151", proc_id: "FAB01" }), "proc_id FAB01 is not a plan of b2b_client_id 2151"],
   ])("%s fails without calling VRS AI", async (_label, payload, reason) => {
     const { result, client, store } = await dispatch(payload);
-    expect(result).toEqual({ kind: "failed", message: `Not sent to VRS AI: ${reason}` });
+    expect(result).toEqual({ kind: "failed", message: `Not sent to VRS AI: ${reason}`, refused: true });
     expect(client.authorize).not.toHaveBeenCalled();
     expect(store.markDispatchFailed).toHaveBeenCalledWith(41, `Not sent to VRS AI: ${reason}`);
   });

@@ -612,6 +612,9 @@ export type VrsAiAuthorizeResult =
       kind: "failed";
       status?: number;
       message: string;
+      // VRS AI's own refusal code when its body names one (top-level `code`,
+      // else top-level string `error`), e.g. MISSING_APPLIANCE_AGE.
+      code?: string;
     };
 
 // FastAPI 422/4xx bodies carry `detail` (a string, an object with
@@ -783,15 +786,28 @@ export async function sendVrsAuthorizeRequest(options: {
     const detail = options.includeErrorDetail
       ? describeVrsAiErrorDetail(body.detail)
       : "";
+    // VRS AI names some refusals in a top-level `code` (e.g. 422
+    // MISSING_APPLIANCE_AGE) and others in a top-level string `error`, with
+    // no message/detail. Keep the code so the refusal is readable instead of
+    // a bare "HTTP 422". Not retried by any caller: a 4xx is a refusal.
+    const refusalCode = typeof body.code === "string" && body.code
+      ? body.code.slice(0, 100)
+      : typeof body.error === "string" && body.error
+        ? body.error.slice(0, 100)
+        : undefined;
+    // VRS AI's own message is kept as is; the code is on `code`.
+    const message = typeof body.message === "string" && body.message
+      ? body.message
+      : detail
+        ? `VRS AI request failed with HTTP ${response.status}: ${detail}${refusalCode && !detail.includes(refusalCode) ? ` (${refusalCode})` : ""}`
+        : refusalCode
+          ? `VRS AI refused the request with HTTP ${response.status} (${refusalCode})`
+          : `VRS AI request failed with HTTP ${response.status}`;
     return {
       kind: "failed",
       status: response.status,
-      message:
-        typeof body.message === "string"
-          ? body.message
-          : detail
-            ? `VRS AI request failed with HTTP ${response.status}: ${detail}`
-            : `VRS AI request failed with HTTP ${response.status}`,
+      message,
+      ...(refusalCode ? { code: refusalCode } : {}),
     };
   } catch (error) {
     return {

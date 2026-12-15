@@ -397,8 +397,17 @@ export type DispatchVrsAiResult =
       kind: "failed";
       status?: number;
       message: string;
+      // VRS AI's refusal code (sendVrsAuthorizeRequest), when it named one.
+      code?: string;
+      // True when Express itself refused to send (stored request failed
+      // revalidation, unsupported partner, missing appliance age): nothing
+      // reached VRS AI and retrying the same row cannot succeed.
+      refused?: boolean;
     }
   | { kind: "busy" };
+
+// A local refusal: the stored request cannot be sent as it is.
+class VrsDispatchRefusal extends Error {}
 
 export async function dispatchVrsAiForSubmission(options: {
   submissionId: number;
@@ -414,6 +423,11 @@ export async function dispatchVrsAiForSubmission(options: {
   callbackSecret: string;
   enrichment?: VrsAuthorizeEnrichment;
   signObjectPhotoUrl?: (objectPath: string) => Promise<string>;
+  // "Send to VRS AI for review" (hold_for_review, server/vrs-ai-review.ts):
+  // VRS AI holds the ticket for a dashboard operator, who fills in a missing
+  // appliance age before approving, so the local appliance-age gate is
+  // skipped. Every other check still applies. Unset everywhere else.
+  holdForReview?: boolean;
 }): Promise<DispatchVrsAiResult> {
   const record = await options.store.getBySubmissionId(options.submissionId);
   if (!record) return { kind: "not_applicable" };
@@ -466,7 +480,7 @@ export async function dispatchVrsAiForSubmission(options: {
         : revalidated.error.issues
           .map((issue) => issue.path.join(".") || "body")
           .join(", ");
-      throw new Error(
+      throw new VrsDispatchRefusal(
         `Stored VRS ${sourceVersion.toUpperCase()} payload failed revalidation: ${fields}`,
       );
     }
@@ -481,14 +495,17 @@ export async function dispatchVrsAiForSubmission(options: {
       enrichedPayload as { partner_id?: unknown; proc_id?: unknown; b2b_client_id?: unknown },
     );
     if (!partner.ok) {
-      throw new Error(`Not sent to VRS AI: ${partner.reason}`);
+      throw new VrsDispatchRefusal(`Not sent to VRS AI: ${partner.reason}`);
     }
     const partnerWarranty = partner.warrantyType;
     // Every call to VRS AI carries an appliance age. SASHA sends 0 when it
     // has none and app tickets may have none; the VRS agent picks it at
     // Stage 1 (saving the correction), then sends again.
-    if (!hasApplianceAge((enrichedPayload as { appliance_age?: unknown }).appliance_age)) {
-      throw new Error(
+    if (
+      !options.holdForReview &&
+      !hasApplianceAge((enrichedPayload as { appliance_age?: unknown }).appliance_age)
+    ) {
+      throw new VrsDispatchRefusal(
         "Not sent to VRS AI: appliance age is missing. Pick the appliance age, save, and send again.",
       );
     }
@@ -511,7 +528,10 @@ export async function dispatchVrsAiForSubmission(options: {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await options.store.markDispatchFailed(record.id, message);
-    return { kind: "failed", message };
+    // A schema parse in sendVrsAuthorizeRequest is a local refusal too.
+    const refused = error instanceof VrsDispatchRefusal ||
+      (error instanceof Error && error.name === "ZodError");
+    return refused ? { kind: "failed", message, refused: true } : { kind: "failed", message };
   }
 
   if (result.kind === "accepted") {

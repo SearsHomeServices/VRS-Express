@@ -70,6 +70,10 @@ export interface VrsSashaIntakeDependencies {
     photoUrls: readonly string[],
     retentionExpiresAt?: number,
   ) => void | Promise<{ captured: number; failures: number }>;
+  // Called once the ticket and its bridge row exist (accepted intake only):
+  // the automatic "Send to VRS AI for review" (server/vrs-ai-auto-review.ts).
+  // Must not block; a throw is logged and never changes the response.
+  onAccepted?: (submissionId: number) => void;
 }
 
 function usablePhone(value: string | null | undefined): string {
@@ -233,6 +237,16 @@ export function createVrsSashaIntake(
           console.error(
             `[vrs-sasha] bridge photo capture failed: ` +
             `submission=${stored.record.submissionId}`,
+          );
+        }
+      }
+      if (deps.onAccepted) {
+        try {
+          deps.onAccepted(stored.record.submissionId);
+        } catch (error) {
+          console.error(
+            `[vrs-sasha] auto review hook failed: submission=${stored.record.submissionId} ` +
+            `${error instanceof Error ? error.message : String(error)}`,
           );
         }
       }

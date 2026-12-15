@@ -260,7 +260,9 @@ export interface IStorage {
     expectedStatuses: string[],
     data: Partial<InsertSubmission>,
     expectedAssignedTo?: number | null,
-    automatedSnapshot?: Pick<Submission, "updatedAt" | "serviceOrder" | "technicianId" | "warrantyProvider" | "warrantyType" | "partNumbers">
+    // heldForReview: the VRS AI dashboard operator approved the ticket (sent
+    // with hold_for_review), so Stage 1 need not be approved in Express.
+    automatedSnapshot?: Pick<Submission, "updatedAt" | "serviceOrder" | "technicianId" | "warrantyProvider" | "warrantyType" | "partNumbers"> & { heldForReview?: boolean }
   ): Promise<Submission | undefined>;
   deleteSubmission(id: number): Promise<boolean>;
   getAllSubmissions(
@@ -910,7 +912,9 @@ export class DatabaseStorage implements IStorage {
     expectedStatuses: string[],
     data: Partial<InsertSubmission>,
     expectedAssignedTo?: number | null,
-    automatedSnapshot?: Pick<Submission, "updatedAt" | "serviceOrder" | "technicianId" | "warrantyProvider" | "warrantyType" | "partNumbers">
+    // heldForReview: the VRS AI dashboard operator approved the ticket (sent
+    // with hold_for_review), so Stage 1 need not be approved in Express.
+    automatedSnapshot?: Pick<Submission, "updatedAt" | "serviceOrder" | "technicianId" | "warrantyProvider" | "warrantyType" | "partNumbers"> & { heldForReview?: boolean }
   ): Promise<Submission | undefined> {
     if (!expectedStatuses || expectedStatuses.length === 0) {
       // Defensive: caller must supply at least one expected status. We
@@ -936,7 +940,9 @@ export class DatabaseStorage implements IStorage {
     }
     if (automatedSnapshot) {
       predicates.push(eq(submissions.requestType, "authorization"));
-      predicates.push(or(eq(submissions.submissionApproved, true), eq(submissions.stage1Status, "approved"))!);
+      if (!automatedSnapshot.heldForReview) {
+        predicates.push(or(eq(submissions.submissionApproved, true), eq(submissions.stage1Status, "approved"))!);
+      }
       predicates.push(eq(submissions.serviceOrder, automatedSnapshot.serviceOrder));
       predicates.push(eq(submissions.technicianId, automatedSnapshot.technicianId));
       predicates.push(sql`${submissions.warrantyProvider} IS NOT DISTINCT FROM ${automatedSnapshot.warrantyProvider}`);

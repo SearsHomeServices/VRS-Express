@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { callbackFingerprint, VrsCallbackError } from "./vrs-callback-safety";
 import { and, desc, eq, inArray, lt, gt, ne, isNull, or, sql } from "drizzle-orm";
-import { submissions, vrsAiCallEvents, vrsAiCalls } from "@shared/schema";
+import { submissionNotes, submissions, vrsAiCallEvents, vrsAiCalls } from "@shared/schema";
 import { db, pool } from "./storage";
 import {
   VRS_APP_ORIGIN_CALLBACK_URL,
@@ -71,6 +71,20 @@ export interface VrsAiBridgeStatus {
 }
 
 export type VrsAiBridgeOrigin = "sasha" | "app";
+
+// Result of recording a call VRS AI already accepted for review on a ticket
+// that had no bridge row (server/vrs-ai-review.ts, direct path).
+export type RecordAcceptedReviewCallResult =
+  | { kind: "recorded"; record: VrsBridgeRecord }
+  // The ticket's row already carries this VRS AI call id.
+  | { kind: "existing"; record: VrsBridgeRecord }
+  // The call id belongs to another ticket's row, or the ticket's row already
+  // has a different call / a dispatch in flight. Nothing was written.
+  | { kind: "conflict"; record: VrsBridgeRecord };
+
+// Note prefix written by server/vrs-ai-review.ts (kept here to avoid an
+// import cycle; vrs-ai-review.ts exports the same value).
+const VRS_AI_REVIEW_NOTE_LIKE = "[VRS AI review]%";
 
 export interface VrsBridgeIntakeStore {
   findActiveByServiceOrder(
@@ -457,6 +471,95 @@ export class DrizzleVrsBridgeStore
     return rows.length === 1;
   }
 
+  // Auto "Send to VRS AI for review" (server/vrs-ai-auto-review.ts), direct
+  // path: VRS AI has already accepted (held) the ticket, so the call id is
+  // recorded on an app-origin row (empty callback URL: results are applied
+  // locally, never forwarded to SASHA) so VRS AI's results route to the
+  // ticket. If an undispatched row for the ticket appeared meanwhile, the
+  // call is attached to it instead. No revalidation: VRS AI already took it.
+  async recordAcceptedReviewCall(
+    input: NewVrsBridgeIntake,
+    providerCallId: string,
+    state: string,
+  ): Promise<RecordAcceptedReviewCallResult> {
+    return db.transaction(async (transaction) => {
+      await transaction.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`vrs-express:${input.serviceOrder}`}))`,
+      );
+      const [byProvider] = await transaction
+        .select()
+        .from(vrsAiCalls)
+        .where(eq(vrsAiCalls.providerCallId, providerCallId))
+        .limit(1);
+      if (byProvider) {
+        return byProvider.submissionId === input.submissionId
+          ? { kind: "existing" as const, record: toBridgeRecord(byProvider) }
+          : { kind: "conflict" as const, record: toBridgeRecord(byProvider) };
+      }
+      const [bySubmission] = await transaction
+        .select()
+        .from(vrsAiCalls)
+        .where(eq(vrsAiCalls.submissionId, input.submissionId))
+        .limit(1)
+        .for("update");
+      const now = new Date();
+      if (bySubmission) {
+        if (
+          bySubmission.providerCallId ||
+          !["pending_review", "dispatch_failed"].includes(bySubmission.state)
+        ) {
+          return { kind: "conflict" as const, record: toBridgeRecord(bySubmission) };
+        }
+        const [attached] = await transaction
+          .update(vrsAiCalls)
+          .set({ providerCallId, state, dispatchError: null, dispatchedAt: now, updatedAt: now })
+          .where(and(eq(vrsAiCalls.id, bySubmission.id), isNull(vrsAiCalls.providerCallId)))
+          .returning();
+        return attached
+          ? { kind: "recorded" as const, record: toBridgeRecord(attached) }
+          : { kind: "conflict" as const, record: toBridgeRecord(bySubmission) };
+      }
+      const [created] = await transaction
+        .insert(vrsAiCalls)
+        .values({
+          ...input,
+          providerCallId,
+          state,
+          dispatchAttemptedAt: now,
+          dispatchedAt: now,
+          requestPayload: input.requestPayload as Record<string, unknown>,
+        })
+        .returning();
+      return { kind: "recorded" as const, record: toBridgeRecord(created) };
+    });
+  }
+
+  // Auto-review sweeper (server/vrs-ai-auto-review.ts): open AHS / First
+  // American authorization tickets created since `since`, not approved at
+  // Stage 1, that VRS AI has no call for (no row, or a row without a
+  // provider call id) and that carry no "[VRS AI review]" note (sent, or
+  // refused for good). Oldest first, at most `limit`.
+  async listVrsAiAutoReviewCandidates(since: Date, limit: number): Promise<number[]> {
+    const rows = await db
+      .select({ id: submissions.id })
+      .from(submissions)
+      .leftJoin(vrsAiCalls, eq(vrsAiCalls.submissionId, submissions.id))
+      .where(
+        and(
+          gt(submissions.createdAt, since),
+          eq(submissions.requestType, "authorization"),
+          inArray(submissions.warrantyType, ["american_home_shield", "first_american"]),
+          inArray(submissions.ticketStatus, ["queued", "pending"]),
+          eq(submissions.submissionApproved, false),
+          isNull(vrsAiCalls.providerCallId),
+          sql`NOT EXISTS (SELECT 1 FROM ${submissionNotes} WHERE ${submissionNotes.submissionId} = ${submissions.id} AND ${submissionNotes.body} LIKE ${VRS_AI_REVIEW_NOTE_LIKE})`,
+        ),
+      )
+      .orderBy(submissions.createdAt)
+      .limit(limit);
+    return rows.map((row) => row.id);
+  }
+
   async getBySubmissionId(
     submissionId: number,
   ): Promise<VrsBridgeRecord | undefined> {
@@ -509,6 +612,28 @@ export class DrizzleVrsBridgeStore
   ): Promise<VrsAiBridgeStatus | null> {
     const row = await this.statusRowLoader(submissionId);
     return row ? projectVrsAiBridgeStatus(row) : null;
+  }
+
+  // VRS_AI_AUTO_REVIEW_ENABLED: once VRS AI's result closed a held-for-review
+  // ticket, move its bridge row out of "reviewing" into the terminal result
+  // state, so the row no longer counts as an active call for that service
+  // order (a later intake would otherwise look like a duplicate). Only a row
+  // still in "reviewing" for this exact call changes.
+  async markReviewResult(
+    providerCallId: string,
+    state: "approved" | "denied",
+  ): Promise<boolean> {
+    const rows = await db
+      .update(vrsAiCalls)
+      .set({ state, updatedAt: new Date() })
+      .where(
+        and(
+          eq(vrsAiCalls.providerCallId, providerCallId),
+          eq(vrsAiCalls.state, "reviewing"),
+        ),
+      )
+      .returning({ id: vrsAiCalls.id });
+    return rows.length > 0;
   }
 
   async getByAnyCallId(callId:string):Promise<VrsBridgeRecord|undefined> {

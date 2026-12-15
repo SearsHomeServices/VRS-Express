@@ -30,9 +30,15 @@ export interface AutomatedApprovalTicket {
   createdAt?: Date | null;
 }
 
+// heldForReview: the server verified the ticket was sent to VRS AI with
+// hold_for_review and VRS AI reported it held (server/vrs-ai-auto-review.ts
+// isVrsAiHeldReviewTicket) for THIS call: the human approval happened in the
+// VRS AI dashboard, so Stage 1 approval in Express is not required. Only
+// trusted server code sets it; every other check still applies.
 export function validateAutomatedApproval(
   ticket: AutomatedApprovalTicket,
   result?: { soNo: string; techId?: string; partId?: string; occurredAt: string },
+  options?: { heldForReview?: boolean },
 ): void {
   if (result && bareCallbackOrder(ticket.serviceOrder) !== result.soNo) {
     throw new VrsCallbackError("CALL_ORDER_MISMATCH", "The call and ticket must belong to the supplied service order.");
@@ -47,7 +53,7 @@ export function validateAutomatedApproval(
   if (!["american home shield", "ahs", "first american"].some(name => warranty.includes(name))) {
     throw new VrsCallbackError("WRONG_WARRANTY", "This ticket does not use the external authorization workflow.");
   }
-  if (ticket.submissionApproved !== true && ticket.stage1Status !== "approved") {
+  if (!options?.heldForReview && ticket.submissionApproved !== true && ticket.stage1Status !== "approved") {
     throw new VrsCallbackError("HUMAN_REVIEW_REQUIRED", "A human must approve Stage 1 before an automated result can close this ticket.");
   }
   if (result && ticket.createdAt && new Date(result.occurredAt).getTime() < ticket.createdAt.getTime()) {
@@ -72,6 +78,9 @@ export function validateAutomatedApproval(
 // cannot opt into automation privileges or bypass the normal agent workflow.
 export interface AutomatedCallbackContext {
   event: { eventId: string; soNo: string; occurredAt: string; techId?: string; partId?: string };
+  // Set only after isVrsAiHeldReviewTicket confirmed the ticket was held for
+  // review in VRS AI for this call (see validateAutomatedApproval).
+  heldForReview?: boolean;
   notification?: { status: "accepted" | "failed" | "unknown"; message?: string; notificationId?: number };
 }
 export const automatedCallbackContexts = new WeakMap<object, AutomatedCallbackContext>();

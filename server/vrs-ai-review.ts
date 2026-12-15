@@ -20,7 +20,15 @@
 //     AI's result for such a ticket is reviewed in the VRS AI dashboard; the
 //     Express webhook answers 404 for its call id and VRS AI does not retry.
 //
+// Automatic sends (server/vrs-ai-auto-review.ts, VRS_AI_AUTO_REVIEW_ENABLED)
+// use the same function with recordBridgeRow: on the direct path the call id
+// VRS AI accepted is then also recorded on an app-origin bridge row (AHS /
+// First American authorization tickets only), so VRS AI's results route to
+// the ticket. Held sends skip the local appliance-age gate: the VRS AI
+// operator fills the age in before approving.
+//
 // Staff only. Notes and logs carry ids, states and field names, never values.
+import { randomUUID } from "crypto";
 import type { Express, RequestHandler } from "express";
 import type { Submission } from "@shared/schema";
 import { VRS_AI_PARTNER_IDS, WARRANTY_PROVIDER_LABELS, isVrsAiWarrantyType, type WarrantyType } from "@shared/warranty";
@@ -35,6 +43,8 @@ import {
 } from "./vrs-sasha-queue";
 import type { sendVrsAuthorizeRequest, VrsAuthorizeRequest } from "./vrs-sasha-contract";
 import type { VrsStageOneBridgeConfig } from "./vrs-stage-one-bridge";
+import type { NewVrsBridgeIntake, RecordAcceptedReviewCallResult } from "./vrs-sasha-store";
+import { VRS_APP_ORIGIN_CALLBACK_URL, type VrsStoredAuthorizeRequest } from "./vrs-sasha-queue";
 
 export const VRS_AI_REVIEW_ROLES = ["vrs_agent", "admin", "super_admin"] as const;
 export const VRS_AI_REVIEW_SOURCE = "vrs_express";
@@ -104,7 +114,14 @@ export interface VrsAiReviewDeps {
   isEnabled(): boolean;
   getSubmission(id: number): Promise<ReviewSubmission | undefined>;
   getUser(id: number): Promise<{ name?: string | null; racId?: string | null } | undefined>;
-  store: Pick<VrsBridgeStore, "getBySubmissionId" | "markDispatching" | "markAccepted" | "markDispatchFailed">;
+  store: Pick<VrsBridgeStore, "getBySubmissionId" | "markDispatching" | "markAccepted" | "markDispatchFailed"> & {
+    // Direct path with recordBridgeRow (server/vrs-sasha-store.ts).
+    recordAcceptedReviewCall?(
+      input: NewVrsBridgeIntake,
+      providerCallId: string,
+      state: string,
+    ): Promise<RecordAcceptedReviewCallResult>;
+  };
   resolveConfig(): VrsStageOneBridgeConfig | undefined;
   send: typeof sendVrsAuthorizeRequest;
   signObjectPhotoUrl?: (objectPath: string) => Promise<string>;
@@ -116,6 +133,9 @@ export interface VrsAiReviewDeps {
     visibility: "staff_only";
     body: string;
   }): Promise<unknown>;
+  // The manual POST route: record the accepted call on a bridge row too
+  // (VRS_AI_AUTO_REVIEW_ENABLED). Omitted: never.
+  recordBridgeRow?(): boolean;
 }
 
 export type VrsAiReviewSendResult =
@@ -127,10 +147,49 @@ export type VrsAiReviewSendResult =
       duplicate: boolean;
       via: "bridge" | "direct";
       missingFields: string[];
+      // Direct path with recordBridgeRow: what happened to the bridge row.
+      bridgeRow?: RecordAcceptedReviewCallResult["kind"] | "failed" | "skipped";
     }
-  | { kind: "error"; status: number; code: string; message: string; callId?: string; missingFields?: string[] };
+  | {
+      kind: "error";
+      status: number;
+      code: string;
+      message: string;
+      callId?: string;
+      missingFields?: string[];
+      // True when the same send may succeed later unchanged (VRS AI 429 /
+      // 5xx / timeout / network, not configured, dispatch already running).
+      // False for refusals: a VRS AI 4xx or a local refusal.
+      retryable?: boolean;
+      // VRS AI's refusal code (top-level code/error), when it named one.
+      refusalCode?: string;
+    };
+
+// Retryable when nothing says VRS AI (or Express) refused the request itself.
+export function isRetryableVrsAiFailure(failure: { status?: number; refused?: boolean }): boolean {
+  if (failure.refused) return false;
+  if (failure.status === undefined) return true; // timeout / network
+  return failure.status === 429 || failure.status >= 500;
+}
 
 const NOTE_CALL_RE = /call (\S+) \(state (\w+)\)/;
+// Written when VRS AI accepted the ticket; the auto-review refusal note
+// ("[VRS AI review] Not sent: ...") never matches it.
+export const VRS_AI_REVIEW_SENT_NOTE_PREFIX = `${VRS_AI_REVIEW_NOTE_PREFIX} Sent to VRS AI for review as call `;
+
+function writeReviewNote(
+  deps: Pick<VrsAiReviewDeps, "createNote">,
+  note: Parameters<VrsAiReviewDeps["createNote"]>[0],
+): Promise<void> {
+  return deps.createNote(note).then(
+    () => undefined,
+    (error) => {
+      console.error(
+        `[vrs-ai-review] note for submission ${note.submissionId} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    },
+  );
+}
 
 function parseJsonArray(value: string | null | undefined): unknown[] {
   if (!value) return [];
@@ -216,7 +275,7 @@ async function reviewNoteCall(
   const notes = await deps.getNotes(submissionId);
   for (let i = notes.length - 1; i >= 0; i--) {
     const body = notes[i].body ?? "";
-    if (!body.startsWith(VRS_AI_REVIEW_NOTE_PREFIX)) continue;
+    if (!body.startsWith(VRS_AI_REVIEW_SENT_NOTE_PREFIX)) continue;
     const m = NOTE_CALL_RE.exec(body);
     if (m) return { callId: m[1], state: m[2] };
   }
@@ -248,12 +307,18 @@ export async function sendSubmissionForVrsAiReview(
   deps: VrsAiReviewDeps,
   submission: ReviewSubmission,
   actor: { id: number; role: string },
+  options?: {
+    // Direct path: also record the accepted call on an app-origin bridge row
+    // (AHS / First American authorization tickets only).
+    recordBridgeRow?: boolean;
+  },
 ): Promise<VrsAiReviewSendResult> {
   const config = deps.resolveConfig();
   if (!config) {
     return {
       kind: "error",
       status: 503,
+      retryable: true,
       code: "VRS_AI_NOT_CONFIGURED",
       message:
         "VRS AI is not configured on this server (VRS_AI_BASE_URL, VRS_AI_API_KEY, VRS_AI_WEBHOOK_SECRET, callback URL; VRS_AI_PRODUCTION_ENABLED in production).",
@@ -304,17 +369,19 @@ export async function sendSubmissionForVrsAiReview(
         submissionPhotos: submission.photos,
       }),
       signObjectPhotoUrl: deps.signObjectPhotoUrl,
+      // VRS AI holds the ticket; its operator fills in a missing age.
+      holdForReview: true,
     });
     switch (dispatch.kind) {
       case "accepted": {
         const held = rawState === "pending_approval";
-        await deps.createNote({
+        await writeReviewNote(deps, {
           submissionId: submission.id,
           authorId: actor.id,
           authorRole: actor.role,
           visibility: "staff_only",
-          body: `${VRS_AI_REVIEW_NOTE_PREFIX} Sent to VRS AI for review as call ${dispatch.providerCallId} (state ${rawState ?? dispatch.state}).${held ? "" : " VRS AI did not report it as held."}`,
-        }).catch(() => undefined);
+          body: `${VRS_AI_REVIEW_SENT_NOTE_PREFIX}${dispatch.providerCallId} (state ${rawState ?? dispatch.state}).${held ? "" : " VRS AI did not report it as held."}`,
+        });
         return {
           kind: "sent",
           callId: dispatch.providerCallId,
@@ -337,6 +404,7 @@ export async function sendSubmissionForVrsAiReview(
         return {
           kind: "error",
           status: 409,
+          retryable: true,
           code: "VRS_AI_DISPATCH_IN_PROGRESS",
           message: "This ticket is already being sent to VRS AI. Wait a moment and refresh.",
         };
@@ -347,6 +415,8 @@ export async function sendSubmissionForVrsAiReview(
           code: "VRS_AI_DISPATCH_FAILED",
           message: dispatch.message,
           missingFields,
+          retryable: isRetryableVrsAiFailure(dispatch),
+          ...(dispatch.code ? { refusalCode: dispatch.code } : {}),
         };
       case "not_applicable":
         break; // row vanished between reads: fall through to the direct path
@@ -374,23 +444,32 @@ export async function sendSubmissionForVrsAiReview(
   } catch {
     // Photos are optional for review; send without them.
   }
-  const result = await deps.send({
-    ...config,
-    payload: payload as unknown as VrsAuthorizeRequest,
-    skipSourceParse: true,
-    extraFields: { ...VRS_AI_REVIEW_HOLD_FIELDS },
-    includeErrorDetail: true,
-  });
+  let result: Awaited<ReturnType<VrsAiReviewDeps["send"]>>;
+  try {
+    result = await deps.send({
+      ...config,
+      payload: payload as unknown as VrsAuthorizeRequest,
+      skipSourceParse: true,
+      extraFields: { ...VRS_AI_REVIEW_HOLD_FIELDS },
+      includeErrorDetail: true,
+    });
+  } catch (error) {
+    // Only the base/callback URL checks throw; the config may be fixed.
+    result = { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+  }
   if (result.kind === "accepted") {
     const state = result.rawState ?? result.state;
     const held = result.rawState === "pending_approval";
-    await deps.createNote({
+    const bridgeRow = options?.recordBridgeRow
+      ? await recordDirectReviewCall(deps, submission, technician, payload, result.callId, held)
+      : undefined;
+    await writeReviewNote(deps, {
       submissionId: submission.id,
       authorId: actor.id,
       authorRole: actor.role,
       visibility: "staff_only",
-      body: `${VRS_AI_REVIEW_NOTE_PREFIX} Sent to VRS AI for review as call ${result.callId} (state ${state}).${held ? "" : " VRS AI did not report it as held."}${missingFields.length ? ` Not on the ticket: ${missingFields.join(", ")}.` : ""}`,
-    }).catch(() => undefined);
+      body: `${VRS_AI_REVIEW_SENT_NOTE_PREFIX}${result.callId} (state ${state}).${held ? "" : " VRS AI did not report it as held."}${missingFields.length ? ` Not on the ticket: ${missingFields.join(", ")}.` : ""}`,
+    });
     return {
       kind: "sent",
       callId: result.callId,
@@ -399,10 +478,11 @@ export async function sendSubmissionForVrsAiReview(
       duplicate: result.duplicate,
       via: "direct",
       missingFields,
+      ...(bridgeRow ? { bridgeRow } : {}),
     };
   }
   if (result.kind === "rate_limited") {
-    return { kind: "error", status: 429, code: "VRS_AI_RATE_LIMITED", message: result.message, missingFields };
+    return { kind: "error", status: 429, code: "VRS_AI_RATE_LIMITED", message: result.message, missingFields, retryable: true };
   }
   return {
     kind: "error",
@@ -410,7 +490,63 @@ export async function sendSubmissionForVrsAiReview(
     code: "VRS_AI_DISPATCH_FAILED",
     message: result.message,
     missingFields,
+    retryable: isRetryableVrsAiFailure(result),
+    ...(result.code ? { refusalCode: result.code } : {}),
   };
+}
+
+// Direct path, after VRS AI accepted: put the call id on an app-origin
+// bridge row so VRS AI's results (call-result / webhook) find the ticket.
+// Only AHS / First American authorization tickets, only when VRS AI held
+// it. Never throws: the ticket is already with VRS AI either way.
+async function recordDirectReviewCall(
+  deps: Pick<VrsAiReviewDeps, "store">,
+  submission: ReviewSubmission,
+  technician: { name?: string | null; racId?: string | null } | undefined,
+  payload: Record<string, unknown>,
+  providerCallId: string,
+  held: boolean,
+): Promise<NonNullable<Extract<VrsAiReviewSendResult, { kind: "sent" }>["bridgeRow"]>> {
+  if (
+    !deps.store.recordAcceptedReviewCall ||
+    !held ||
+    submission.requestType !== "authorization" ||
+    !isVrsAiWarrantyType(submission.warrantyType)
+  ) {
+    return "skipped";
+  }
+  const text = (value: unknown, max: number) => (typeof value === "string" ? value : "").trim().slice(0, max);
+  const intake: NewVrsBridgeIntake = {
+    submissionId: submission.id,
+    callId: `vrs_call_${randomUUID()}`,
+    serviceOrder: text(payload.service_order, 20),
+    techId: text(payload.tech_id, 50) || "unknown",
+    techPhone: text(submission.phoneOverride || submission.phone, 20),
+    techName: text(technician?.name, 255),
+    requestPayload: {
+      ...payload,
+      callback_url: VRS_APP_ORIGIN_CALLBACK_URL,
+    } as unknown as VrsStoredAuthorizeRequest,
+    callbackUrl: VRS_APP_ORIGIN_CALLBACK_URL,
+    callbackSecretCipher: "",
+    callbackSecretIv: "",
+    callbackSecretAuthTag: "",
+    callbackSecretSalt: "",
+  };
+  try {
+    const recorded = await deps.store.recordAcceptedReviewCall(intake, providerCallId, VRS_AI_REVIEW_BRIDGE_STATE);
+    if (recorded.kind === "conflict") {
+      console.warn(
+        `[vrs-ai-review] submission ${submission.id}: VRS AI call ${providerCallId} not recorded; bridge row ${recorded.record.id} (submission ${recorded.record.submissionId}) conflicts`,
+      );
+    }
+    return recorded.kind;
+  } catch (error) {
+    console.error(
+      `[vrs-ai-review] submission ${submission.id}: recording VRS AI call ${providerCallId} failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return "failed";
+  }
 }
 
 export function registerVrsAiReviewApi(app: Express, deps: VrsAiReviewDeps): void {
@@ -440,7 +576,9 @@ export function registerVrsAiReviewApi(app: Express, deps: VrsAiReviewDeps): voi
       const submission = await deps.getSubmission(id);
       if (!submission) return res.status(404).json({ error: "Submission not found" });
       const user = (req as AuthenticatedRequest).user!;
-      const result = await sendSubmissionForVrsAiReview(deps, submission, { id: user.id, role: user.role });
+      const result = await sendSubmissionForVrsAiReview(deps, submission, { id: user.id, role: user.role }, {
+        recordBridgeRow: deps.recordBridgeRow?.() ?? false,
+      });
       console.log(`[vrs-ai-review] submission ${id}: ${result.kind === "sent" ? `sent call ${result.callId} state ${result.state} via ${result.via}` : `${result.code} (${result.status})`}`);
       if (result.kind === "sent") return res.status(202).json(result);
       return res.status(result.status).json({

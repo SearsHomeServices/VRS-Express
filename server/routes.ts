@@ -46,7 +46,8 @@ import {
 } from "./vrs-ai-call-result";
 import { vrsBridgeStore } from "./vrs-sasha-store";
 import { registerAhsReviewApi } from "./ahs-review-api";
-import { registerVrsAiReviewApi } from "./vrs-ai-review";
+import { registerVrsAiReviewApi, type VrsAiReviewDeps } from "./vrs-ai-review";
+import { createVrsAiAutoReview, isVrsAiHeldReviewTicket } from "./vrs-ai-auto-review";
 import { registerRepairReplaceApi } from "./repair-replace-api";
 import { loadRepairReplacePrefill } from "./repair-replace-prefill";
 import { lookupWomRepairFacts } from "./services/wom-repair-facts";
@@ -98,6 +99,7 @@ import {
   isTechApplianceDetailsEnabled,
   isRepairReplaceCalculatorEnabled,
   isVrsAiReviewButtonEnabled,
+  isVrsAiAutoReviewEnabled,
 } from "./featureFlags";
 import {
   registerVrsBridgePhotoProxy,
@@ -1232,6 +1234,53 @@ export async function registerRoutes(
     next();
   });
 
+  // "Send to VRS AI for review" (server/vrs-ai-review.ts): shared by the
+  // manual button (VRS_AI_REVIEW_BUTTON_ENABLED) and the automatic send
+  // (VRS_AI_AUTO_REVIEW_ENABLED, server/vrs-ai-auto-review.ts).
+  const vrsAiReviewDeps: VrsAiReviewDeps = {
+    authenticateToken,
+    requireRole,
+    isEnabled: isVrsAiReviewButtonEnabled,
+    getSubmission: (id) => storage.getSubmission(id),
+    getUser: (id) => storage.getUser(id),
+    store: vrsBridgeStore,
+    resolveConfig: () => resolveVrsStageOneBridgeConfig(process.env),
+    send: sendVrsAuthorizeRequest,
+    signObjectPhotoUrl: (objectPath) =>
+      vrsObjectStorageService.getObjectEntityReadURL(objectPath, 24 * 60 * 60),
+    getNotes: (submissionId) => storage.getSubmissionNotes(submissionId, true),
+    createNote: (note) => storage.createSubmissionNote(note),
+    // With auto review on, a manual send of an AHS / First American
+    // authorization ticket also records its call on a bridge row, exactly as
+    // an automatic send does, so VRS AI's result closes the ticket.
+    recordBridgeRow: isVrsAiAutoReviewEnabled,
+  };
+  // The VRS External API system account: author of auto-review notes and
+  // the reviewer of record when VRS AI closes a held ticket nobody claimed.
+  const vrsAiSystemActor = async () => {
+    const user = await storage.getUserByRacId(EXTERNAL_API_RAC_ID);
+    return user ? { id: user.id, role: user.role } : undefined;
+  };
+  const vrsAiAutoReview = createVrsAiAutoReview({
+    isEnabled: isVrsAiAutoReviewEnabled,
+    review: vrsAiReviewDeps,
+    getSystemActor: vrsAiSystemActor,
+    listCandidates: (since, limit) => vrsBridgeStore.listVrsAiAutoReviewCandidates(since, limit),
+  });
+  // Results for tickets VRS AI held for review (call-result route and signed
+  // webhook below): no Express claim or Stage 1 approval needed.
+  const vrsAiHeldReview = {
+    isHeld: (input: Parameters<typeof isVrsAiHeldReviewTicket>[1]) =>
+      isVrsAiHeldReviewTicket(
+        {
+          isEnabled: isVrsAiAutoReviewEnabled,
+          getNotes: (submissionId) => storage.getSubmissionNotes(submissionId, true),
+        },
+        input,
+      ),
+    systemActor: () => storage.getUserByRacId(EXTERNAL_API_RAC_ID),
+  };
+
   // Named handler (2026-07-21): also invoked by the external v1 API adapter
   // (POST /api/external/v1/submissions) with an impersonated technician user.
   // Body must stay byte-identical to the original inline handler — every side
@@ -1827,6 +1876,14 @@ export async function registerRoutes(
       // enrolled once the VRS manager saves the completed AHS details at
       // Stage 1 (PATCH /api/submissions/:id/ahs-details).
 
+      // VRS_AI_AUTO_REVIEW_ENABLED: AHS / First American authorization
+      // tickets (technician, resubmission, external API) go to VRS AI held
+      // for review. Fire-and-forget: never delays this response or the SMS.
+      // SASHA intake sends its own once the bridge row exists.
+      if (!internalOptions?.skipAppVrsAiEnroll) {
+        vrsAiAutoReview.schedule(submission, "technician");
+      }
+
       const submissionReceivedPhone = submission.phoneOverride || submission.phone;
       if (submissionReceivedPhone) {
         const body = await buildSubmissionReceivedMessage(
@@ -1956,6 +2013,9 @@ export async function registerRoutes(
         message,
       };
     },
+    // VRS_AI_AUTO_REVIEW_ENABLED: send the new SASHA ticket's bridge row to
+    // VRS AI held for review. Fire-and-forget.
+    onAccepted: (submissionId) => vrsAiAutoReview.scheduleById(submissionId, "sasha"),
     capturePhotos: isVrsBridgePhotoProxyEnabled()
       ? (submissionId, photoUrls, retentionExpiresAt) =>
         bridgePhotoReliability.capture(
@@ -3089,11 +3149,17 @@ export async function registerRoutes(
       }
 
       const automation = automatedCallbackContexts.get(req);
+      // VRS AI result for a ticket it held for review (set only by the
+      // call-result route / signed webhook after isVrsAiHeldReviewTicket):
+      // the operator approved it in the VRS AI dashboard, so the ticket may
+      // still be queued (unclaimed) and Stage 1 need not be approved here.
+      const heldForReview = automation?.heldForReview === true;
       if (automation) {
         const tech = submission.technicianLdapId ? undefined : await storage.getUser(submission.technicianId);
-        validateAutomatedApproval({...submission, technicianLdapId:submission.technicianLdapId || tech?.racId}, automation.event);
+        validateAutomatedApproval({...submission, technicianLdapId:submission.technicianLdapId || tech?.racId}, automation.event, { heldForReview });
       }
-      if (submission.ticketStatus !== "pending") {
+      const processableStatuses = heldForReview ? ["queued", "pending"] : ["pending"];
+      if (!processableStatuses.includes(submission.ticketStatus)) {
         return res.status(400).json({ error: "Ticket must be in pending status to process" });
       }
 
@@ -3539,13 +3605,34 @@ export async function registerRoutes(
       // assignee at write time for vrs_agent actors so an admin
       // reassign that lands between this route's read and write cannot
       // be silently overwritten by the original (now-stale) assignee.
-      if (automation) {
+      if (automation && !heldForReview) {
         updateData.stage1Status = submission.stage1Status;
         updateData.stage1ReviewedBy = submission.stage1ReviewedBy;
         updateData.stage1ReviewedAt = submission.stage1ReviewedAt;
       }
+      if (heldForReview) {
+        // The VRS AI operator's approval is this ticket's Stage 1: record it
+        // (stage1* were set by the action above, as the reviewer of record)
+        // like the two-step Approve & Send path does, so reports read it as
+        // a reviewed, approved submission. A ticket nobody claimed is
+        // attributed to the reviewer of record, as an external API decision.
+        if (updateData.stage1Status === "approved") {
+          updateData.submissionApproved = true;
+          updateData.submissionApprovedAt = submission.submissionApprovedAt ?? new Date();
+        }
+        if (submission.assignedTo == null && updateData.ticketStatus !== "rejected") {
+          updateData.assignedTo = authReq.user!.id;
+          updateData.claimedAt = submission.claimedAt ?? new Date();
+        }
+      }
       const expectAssignee = authReq.user!.role === "vrs_agent" ? authReq.user!.id : undefined;
-      const updated = await storage.updateSubmissionIfStatus(id, ["pending"], updateData as any, expectAssignee, automation ? submission : undefined);
+      const updated = await storage.updateSubmissionIfStatus(
+        id,
+        processableStatuses,
+        updateData as any,
+        expectAssignee,
+        automation ? (heldForReview ? { ...submission, heldForReview: true } : submission) : undefined,
+      );
       if (!updated) {
         return res.status(409).json({
           error: "This ticket was already moved or reassigned. Please refresh and try again.",
@@ -3686,20 +3773,13 @@ export async function registerRoutes(
   // "Send to VRS AI for review" on any ticket (VRS_AI_REVIEW_BUTTON_ENABLED,
   // default off): VRS AI holds it for an operator in its dashboard instead of
   // dialing (server/vrs-ai-review.ts). Stage 1 Approve & Send is unchanged.
-  registerVrsAiReviewApi(app, {
-    authenticateToken,
-    requireRole,
-    isEnabled: isVrsAiReviewButtonEnabled,
-    getSubmission: (id) => storage.getSubmission(id),
-    getUser: (id) => storage.getUser(id),
-    store: vrsBridgeStore,
-    resolveConfig: () => resolveVrsStageOneBridgeConfig(process.env),
-    send: sendVrsAuthorizeRequest,
-    signObjectPhotoUrl: (objectPath) =>
-      vrsObjectStorageService.getObjectEntityReadURL(objectPath, 24 * 60 * 60),
-    getNotes: (submissionId) => storage.getSubmissionNotes(submissionId, true),
-    createNote: (note) => storage.createSubmissionNote(note),
-  });
+  registerVrsAiReviewApi(app, vrsAiReviewDeps);
+  // VRS_AI_AUTO_REVIEW_ENABLED: retry auto sends that never reached VRS AI
+  // (AHS / First American authorization tickets under 48 hours old, still
+  // open, no VRS AI call and no "[VRS AI review]" note), 10 every 5 minutes.
+  if (process.env.NODE_ENV !== "test") {
+    vrsAiAutoReview.startSweeper();
+  }
 
   // Repair / replace calculator on Sears Protect tickets: service-order
   // prefill and the staff-only result note (server/repair-replace-api.ts).
@@ -3755,9 +3835,17 @@ export async function registerRoutes(
             );
             if (decision.kind === "status_only") return;
 
+            // A ticket VRS AI held for review (VRS_AI_AUTO_REVIEW_ENABLED) for
+            // this call: its operator approved it there, so no Express claim
+            // or Stage 1 approval is required. Every other ticket: unchanged.
+            const heldForReview = await vrsAiHeldReview.isHeld({
+              submissionId,
+              callIds: [callbackEvent.callId],
+              bridge: await vrsBridgeStore.getByProviderCallId(callbackEvent.callId),
+            });
             // Recovery shortcuts still require matching identity and workflow.
             const callbackTech = submission.technicianLdapId ? undefined : await storage.getUser(submission.technicianId);
-            validateAutomatedApproval({...submission,technicianLdapId:submission.technicianLdapId || callbackTech?.racId},callbackEvent);
+            validateAutomatedApproval({...submission,technicianLdapId:submission.technicianLdapId || callbackTech?.racId},callbackEvent,{heldForReview});
 
             // A webhook retry can arrive after the ticket transition won but
             // before its event-ledger stamp committed. Recognize the exact
@@ -3803,7 +3891,8 @@ export async function registerRoutes(
             const reviewerId =
               submission.assignedTo ??
               submission.stage1ReviewedBy ??
-              submission.reviewedBy;
+              submission.reviewedBy ??
+              (heldForReview ? (await vrsAiHeldReview.systemActor())?.id : undefined);
             if (!reviewerId) {
               throw new Error(
                 `Submission ${submissionId} has no human reviewer for the VRS AI result`,
@@ -3849,7 +3938,7 @@ export async function registerRoutes(
               ldapId: reviewer.racId ?? undefined,
             };
 
-            automatedCallbackContexts.set(internalRequest, {event:callbackEvent});
+            automatedCallbackContexts.set(internalRequest, heldForReview ? {event:callbackEvent,heldForReview:true} : {event:callbackEvent});
             const { res: capturedRes, captured } = makeCapturedResponse();
             await processSubmissionHandler(internalRequest, capturedRes);
             if (captured.statusCode >= 400) {
@@ -3933,7 +4022,15 @@ export async function registerRoutes(
       const rows = await storage.getSubmissionCandidatesByServiceOrderSuffix(soNo, 2, techId);
       return rows.map(row => ({...row, linkedByCallId:false}));
     },
-    async closeTicket({ ticket, result }) {
+    // VRS_AI_AUTO_REVIEW_ENABLED: VRS AI held this ticket for review for this
+    // call (note or bridge row), so it may close while unclaimed.
+    isHeldForReview: async ({ submissionId, callId }) =>
+      vrsAiHeldReview.isHeld({
+        submissionId,
+        callIds: [callId],
+        bridge: await vrsBridgeStore.getByAnyCallId(callId),
+      }),
+    async closeTicket({ ticket, result, heldForReview }) {
       const submission = await storage.getSubmission(ticket.submissionId);
       if (!submission) {
         return {
@@ -3944,11 +4041,13 @@ export async function registerRoutes(
       }
 
       // The close is attributed to the human who owns the ticket, exactly as
-      // the signed webhook sink does.
+      // the signed webhook sink does. A held-for-review ticket nobody claimed
+      // (its operator approved in VRS AI) goes to the VRS External API account.
       const reviewerId =
         submission.assignedTo ??
         submission.stage1ReviewedBy ??
-        submission.reviewedBy;
+        submission.reviewedBy ??
+        (heldForReview ? (await vrsAiHeldReview.systemActor())?.id : undefined);
       if (!reviewerId) {
         return {
           kind: "failed",
@@ -3979,13 +4078,21 @@ export async function registerRoutes(
 
       const internalRequest = {
         params: { id: String(ticket.submissionId) },
-        body: {
-          action: "approve",
-          // First American: FA+MMDD+VRS+AI (dated by occurredAt); others:
-          // VRS AI's authNumber, which the agent notes keep for audit.
-          authCode: vrsAiTicketAuthCode(ticket, result),
-          agentNotes: buildVrsAiCallResultAgentNotes(result),
-        },
+        // A decline (held-for-review tickets only, see vrs-ai-call-result.ts)
+        // goes back to the technician with VRS AI's reason.
+        body: result.state === "denied"
+          ? {
+            action: "reject",
+            rejectionReasons: [result.denyReason],
+            agentNotes: buildVrsAiCallResultAgentNotes(result),
+          }
+          : {
+            action: "approve",
+            // First American: FA+MMDD+VRS+AI (dated by occurredAt); others:
+            // VRS AI's authNumber, which the agent notes keep for audit.
+            authCode: vrsAiTicketAuthCode(ticket, result),
+            agentNotes: buildVrsAiCallResultAgentNotes(result),
+          },
         protocol: "https",
         get(name: string) {
           const header = name.toLowerCase();
@@ -4006,7 +4113,7 @@ export async function registerRoutes(
         ldapId: reviewer.racId ?? undefined,
       };
 
-      const callbackContext = {event:result} as import("./vrs-callback-safety").AutomatedCallbackContext;
+      const callbackContext = (heldForReview ? {event:result,heldForReview:true} : {event:result}) as import("./vrs-callback-safety").AutomatedCallbackContext;
       automatedCallbackContexts.set(internalRequest, callbackContext);
       const { res: capturedRes, captured } = makeCapturedResponse();
       await processSubmissionHandler(internalRequest, capturedRes);
@@ -4023,6 +4130,19 @@ export async function registerRoutes(
       }
 
       const closed = body?.submission;
+      if (heldForReview) {
+        // The held-for-review bridge row is done: leave "reviewing" so a later
+        // intake for the same service order is not treated as a duplicate.
+        // Best-effort; the ticket itself is already closed.
+        try {
+          await vrsBridgeStore.markReviewResult(result.callId, result.state);
+        } catch (bridgeErr) {
+          console.warn(
+            `[vrs-ai-call-result] bridge row update failed for submission ${ticket.submissionId}:`,
+            bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr),
+          );
+        }
+      }
       try {
         broadcastToAgent(reviewerId, {
           type: "ticket_updated",
@@ -4041,8 +4161,8 @@ export async function registerRoutes(
 
       return {
         kind: "closed",
-        ticketStatus: closed?.ticketStatus ?? "completed",
-        authCode: closed?.authCode ?? vrsAiTicketAuthCode(ticket, result),
+        ticketStatus: closed?.ticketStatus ?? (result.state === "denied" ? "rejected" : "completed"),
+        authCode: closed?.authCode ?? (result.state === "denied" ? null : vrsAiTicketAuthCode(ticket, result)),
         notification: callbackContext.notification ?? {status:"unknown"},
       };
     },

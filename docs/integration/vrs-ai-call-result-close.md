@@ -7,7 +7,7 @@ forwarding. Choose the intended lane; do not send both as a retry strategy.
 | Behavior | Direct `/api/integrations/vrs-ai/v1/call-result` | Signed `/api/integrations/vrs-ai/v1/webhook` |
 |---|---|---|
 | Authentication | Existing `X-API-Key` (`VRS_SASHA_API_KEY`) | Existing HMAC, event-ID and millisecond timestamp headers |
-| Input | Approved result with part and technician metadata | Existing state union; optional approval metadata supported |
+| Input | Approved result with part and technician metadata; denied result for tickets VRS AI held for review | Existing state union; optional approval metadata supported |
 | Durable record | Separate direct-result receipt | Existing signed-event ledger |
 | Upstream forwarding | None | Existing partner callback envelope; additional metadata retained locally |
 | Manual/PWA tickets | Supported when exact and eligible | Existing provider-call bridge link required |
@@ -52,6 +52,46 @@ The ticket must be in the authorization workflow for AHS or First American, and
 Stage 1 must have been approved by a human. NLA and other workflows use their
 existing routes. A result predating the ticket or disagreeing with its known
 parts is rejected. There must be a reviewer and today's Eastern-time RGC.
+
+### Tickets VRS AI held for review (`VRS_AI_AUTO_REVIEW_ENABLED=true`)
+
+With the flag on, VRS Express sends every new AHS / First American
+authorization ticket to `POST /vrs/authorize` with `hold_for_review: true`
+(server/vrs-ai-auto-review.ts). When VRS AI held the ticket for THIS `callId`
+(a staff note `[VRS AI review] Sent to VRS AI for review as call <callId>
+(state pending_approval)`, or the ticket's bridge row in state `reviewing` with
+that call id), the human approval happened in the VRS AI dashboard, so:
+
+- Stage 1 approval in Express is not required and the ticket may still be
+  `queued` (nobody claimed it). Workflow, warranty, order, technician, part and
+  timing checks still apply.
+- With no assignee or Stage 1 reviewer, the close is attributed to the
+  `VRS_EXTERNAL_API` system account.
+- An approval completes the ticket and also records Stage 1 as approved
+  (`submissionApproved`, `stage1Status`, `stage1ReviewedBy`).
+- A decline is accepted ONLY for such a ticket and rejects it back to the
+  technician with VRS AI's reason (other tickets: `409
+  DENIED_RESULT_NOT_APPLIED`, nothing changed):
+
+```json
+{
+  "version": 1,
+  "eventId": "fixture-event-002",
+  "callId": "vrs_123",
+  "soNo": "99090801",
+  "occurredAt": "2026-09-08T14:01:45.289Z",
+  "state": "denied",
+  "denyReason": "Not covered: cosmetic damage",
+  "partId": "TEST-PART",
+  "partDescription": "Test dishwasher part",
+  "techId": "TESTTECH"
+}
+```
+
+`authNumber` / `authorizedAmount` must be absent on a decline; `partId` and
+`partDescription` are optional there. The success response carries
+`ticket_status: "rejected"` and `auth_number: null`. Every other ticket keeps
+the rules above unchanged.
 
 ## Successful response
 

@@ -382,3 +382,8 @@ Use this format for new entries:
 - No automatic change or addition to a SASHA request: no ProcID warranty override, no prefill, no service-order refresh. The VRS agent at Stage 1 may correct values they disagree with; only changed fields are replaced, fields SASHA didn't send can't be added.
 - Why: Enzo, "we must trust that data - period ... if the human in the loop sees something they disagree with, they should be able to correct it but that's it."
 - Open: dispatch still fills a missing technician phone/name and attaches ticket photos when SASHA sent none (enrichVrsAuthorizeForDispatch); that predates this and was left as is pending Enzo's call.
+
+## 2026-12-15: VRS AI's dashboard approval stands in for Express Stage 1 on held tickets
+- With `VRS_AI_AUTO_REVIEW_ENABLED`, AHS/FA authorization tickets are sent to VRS AI with hold_for_review automatically, and VRS AI's result closes the Express ticket without an Express claim or Stage 1 approval. The exemption applies only when the ticket was held for THAT call id (sent note with state pending_approval, or a `reviewing` bridge row); a call VRS AI did not hold never qualifies. All other callback checks (workflow, warranty, order, technician, part, timing) stay.
+- Why: owner decision; the human approval moved to the VRS AI dashboard operator, and Express operators no longer have to claim/approve these tickets during the transition (tickets stay visible in the Express queue).
+- Direct-path tickets get an app-origin bridge row recording VRS AI's call id after acceptance (no new columns); the staff note remains the durable "held" marker because call-result never updates the row.

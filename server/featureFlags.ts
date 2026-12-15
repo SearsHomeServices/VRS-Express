@@ -108,3 +108,18 @@ export function isWomProductLookupEnabled(): boolean {
 export function isVrsAiReviewButtonEnabled(): boolean {
   return process.env.VRS_AI_REVIEW_BUTTON_ENABLED === "true";
 }
+
+// Automatic "Send to VRS AI for review" (server/vrs-ai-auto-review.ts).
+// Default OFF everywhere; only the exact value "true" enables it. Every new
+// AHS / First American authorization ticket (technician, external API,
+// resubmission, SASHA intake) is sent to VRS AI's POST /vrs/authorize with
+// hold_for_review, so it waits in the VRS AI dashboard operator queue; the
+// operator's approval there places the call. VRS AI's result then closes the
+// Express ticket without an Express claim or Stage 1 approval (the human
+// approval happened in VRS AI). Tickets stay in the Express queue meanwhile.
+// Needs the bridge settings (VRS_AI_BASE_URL, VRS_AI_API_KEY,
+// VRS_AI_WEBHOOK_SECRET, callback URL; VRS_AI_PRODUCTION_ENABLED in prod).
+// Independent of VRS_AI_REVIEW_BUTTON_ENABLED (the manual button).
+export function isVrsAiAutoReviewEnabled(): boolean {
+  return process.env.VRS_AI_AUTO_REVIEW_ENABLED === "true";
+}
