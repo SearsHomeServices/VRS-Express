@@ -33,6 +33,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   failed result; message "VRS AI refused the request with HTTP 422 (CODE)" when the body
   has no message or detail).
 
+### Added - Optional "Use Local AI (beta)" at Stage 1 (2026-12-18)
+- The "Approve & Send to VRS AI" confirm dialog shows an optional checkbox "Use Local AI
+  (beta)" (default off, reset each time the dialog opens) to users listed in the new
+  `VRS_LOCAL_AI_USERS` secret (comma-separated login IDs, `users.rac_id`, case-insensitive;
+  empty or unset = nobody). Left unticked, the approve sends exactly today's request.
+- Ticked, the Stage 1 `POST /vrs/authorize` body also carries `ai_engine: "local"` and
+  `ai_engine_requested_by: <login ID>` (merged after the contract parse via `extraFields`).
+  VRS AI runs the call on Local AI when available, otherwise standard; results, callbacks,
+  statuses and reports are unchanged.
+- The server re-checks the list (`PATCH /api/submissions/:id/process` `useLocalAi`), so
+  the flag from anyone else is ignored. New `GET /api/vrs-ai/local-ai-access` tells the UI.
+- Tracking, no schema change: a staff-only `submission_notes` row
+  `[VRS AI] Local AI requested by <ID> for VRS AI call <call id>.` and an
+  `agent_activity_log` event `vrs_local_ai_requested` (`details.submissionId`, `details.callId`),
+  written only when VRS AI accepted a new call.
+- server/vrs-local-ai.ts, client/src/lib/vrsAiBridge.ts (`shouldOfferLocalAi`,
+  `applyLocalAiChoice`), `useLocalAiAccess`, tests/vrs-local-ai.test.ts (17, in test:critical).
+
 ### Added - "Send to VRS AI for review" on any ticket (2026-12-10)
 - New button on the agent ticket view, hidden unless `VRS_AI_REVIEW_BUTTON_ENABLED=true`
   (default off). Sends the ticket to VRS AI `POST /vrs/authorize` with

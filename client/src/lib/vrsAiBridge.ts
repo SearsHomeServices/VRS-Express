@@ -84,3 +84,24 @@ export function getVrsAiApprovalCopy(
     confirmAction: "Approve Submission & Notify",
   };
 }
+
+// Stage 1 "Use Local AI (beta)" (server/vrs-local-ai.ts). Shown only on the
+// "Approve & Send to VRS AI" confirm step, only to users the server allows
+// (VRS_LOCAL_AI_USERS). Default off and reset each time; leaving it off sends
+// exactly today's request.
+export function shouldOfferLocalAi(options: {
+  action: string | null | undefined;
+  sendsToVrsAi: boolean;
+  allowed: boolean;
+}): boolean {
+  return options.action === "approve_submission" && options.sendsToVrsAi && options.allowed;
+}
+
+// Adds useLocalAi: true to the /process body only when offered and ticked.
+export function applyLocalAiChoice(
+  body: Record<string, unknown>,
+  options: { offered: boolean; checked: boolean },
+): Record<string, unknown> {
+  if (options.offered && options.checked) body.useLocalAi = true;
+  return body;
+}

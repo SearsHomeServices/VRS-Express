@@ -47,6 +47,12 @@ import {
 import { vrsBridgeStore } from "./vrs-sasha-store";
 import { registerAhsReviewApi } from "./ahs-review-api";
 import { registerVrsAiReviewApi, type VrsAiReviewDeps } from "./vrs-ai-review";
+import {
+  isLocalAiUser,
+  recordLocalAiRequest as writeLocalAiTracking,
+  resolveLocalAiEngineFields,
+  type LocalAiTrackingEntry,
+} from "./vrs-local-ai";
 import { createVrsAiAutoReview, isVrsAiHeldReviewTicket } from "./vrs-ai-auto-review";
 import { registerRepairReplaceApi } from "./repair-replace-api";
 import { loadRepairReplacePrefill } from "./repair-replace-prefill";
@@ -497,6 +503,18 @@ async function safeLogActivity(userId: number, eventType: string, details?: Reco
   }
 }
 
+// Stage 1 "Use Local AI (beta)" tracking (server/vrs-local-ai.ts): a
+// staff-only note on the ticket plus an agent_activity_log event.
+function recordLocalAiRequest(entry: LocalAiTrackingEntry) {
+  return writeLocalAiTracking(
+    {
+      createNote: (note) => storage.createSubmissionNote(note),
+      logActivity: (userId, eventType, details) => safeLogActivity(userId, eventType, details),
+    },
+    entry,
+  );
+}
+
 // Tyler 2026-05-26 — multi-tab idle-vote tally. Per-user map of
 // tabId → vote-expires-at. Each tab posts independently to
 // /api/agent/auto-offline; we only demote once every live WS session
@@ -724,6 +742,20 @@ export async function registerRoutes(
   // technicians directory before issuing a token.
   app.post("/api/auth/register", (_req, res) => {
     return res.status(403).json({ error: "Self-registration is not available. Technicians sign in via LDAP ID." });
+  });
+
+  // Stage 1 "Use Local AI (beta)" (server/vrs-local-ai.ts): whether this
+  // user may see the choice (login ID in VRS_LOCAL_AI_USERS). The process
+  // route re-checks it, so this only decides what the UI shows.
+  app.get("/api/vrs-ai/local-ai-access", authenticateToken, requireRole("vrs_agent", "admin"), async (req, res) => {
+    try {
+      const authReq = req as AuthenticatedRequest;
+      const user = await storage.getUser(authReq.user!.id);
+      return res.json({ allowed: isLocalAiUser(user?.racId) });
+    } catch (err) {
+      console.error("[local-ai] access check failed:", err instanceof Error ? err.message : String(err));
+      return res.json({ allowed: false });
+    }
   });
 
   // Public runtime config — lets the client hide feature-flagged affordances
@@ -3126,6 +3158,9 @@ export async function registerRoutes(
     // negative outcomes (reject / reject_and_close / invalid).
     expectedVsActual: z.string().max(5000).optional(),
     coachingNotes: z.string().max(5000).optional(),
+    // Stage 1 "Use Local AI (beta)" (server/vrs-local-ai.ts). Honored only
+    // for users in VRS_LOCAL_AI_USERS; ignored otherwise.
+    useLocalAi: z.boolean().optional(),
   });
 
   // Named handler (2026-07-21): also invoked by the external v1 decision
@@ -3167,7 +3202,7 @@ export async function registerRoutes(
         return res.status(403).json({ error: "This ticket is not assigned to you" });
       }
 
-      const { action, rejectionReasons, rejectedMedia, agentNotes, technicianMessage, invalidReason, invalidInstructions, expectedVsActual, coachingNotes } = parsed.data;
+      const { action, rejectionReasons, rejectedMedia, agentNotes, technicianMessage, invalidReason, invalidInstructions, expectedVsActual, coachingNotes, useLocalAi } = parsed.data;
       let { authCode } = parsed.data;
 
       // Tyler 2026-06-27 (Stage-2 six outcomes): previously, once a submission
@@ -3216,6 +3251,17 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Invalid reason is required" });
       }
 
+      // "Use Local AI (beta)" (server/vrs-local-ai.ts): only a literal true
+      // from a listed user adds ai_engine to the Stage 1 VRS AI request;
+      // anything else sends today's request.
+      const localAiFields = action === "approve_submission" && useLocalAi === true
+        ? resolveLocalAiEngineFields({
+            requested: useLocalAi,
+            loginId: (await storage.getUser(authReq.user!.id))?.racId,
+          })
+        : undefined;
+      let localAiCallId: string | undefined;
+
       // Bridge-backed AHS tickets cross the human-in-the-loop boundary here.
       // Manual/PWA tickets have no bridge row and retain the legacy Stage 1
       // flow. For a bridge ticket, do not mark Stage 1 approved or notify the
@@ -3226,15 +3272,21 @@ export async function registerRoutes(
           store: vrsBridgeStore,
           resolveConfig: () => resolveVrsStageOneBridgeConfig(process.env),
           createClient: ({ baseUrl, apiKey, callbackUrl, callbackSecret }) => ({
-            authorize: ({ payload, appOrigin }) =>
-              sendVrsAuthorizeRequest({
+            authorize: async ({ payload, appOrigin }) => {
+              const result = await sendVrsAuthorizeRequest({
                 baseUrl,
                 apiKey,
                 callbackUrl,
                 callbackSecret,
                 payload,
                 appOrigin,
-              }),
+                ...(localAiFields ? { extraFields: { ...localAiFields } } : {}),
+              });
+              if (localAiFields && result.kind === "accepted" && !result.duplicate) {
+                localAiCallId = result.callId;
+              }
+              return result;
+            },
           }),
           resolveEnrichment: async () => {
             const technicianUser = await storage.getUser(
@@ -3270,6 +3322,18 @@ export async function registerRoutes(
         agentNotes: automation ? [submission.agentNotes, agentNotes].filter(Boolean).join("\n\n") : agentNotes || null,
         updatedAt: new Date(),
       };
+
+      // VRS AI accepted a Local AI request: tracking only (no schema
+      // change, best-effort, never blocks the approve).
+      if (localAiFields && localAiCallId) {
+        await recordLocalAiRequest({
+          submissionId: id,
+          authorId: authReq.user!.id,
+          authorRole: authReq.user!.role,
+          requestedBy: localAiFields.ai_engine_requested_by,
+          callId: localAiCallId,
+        });
+      }
 
       // 2026-08-06 (Rejection & Coaching Report) — persist coaching fields on
       // negative outcomes only; never null-out existing values when the fields

@@ -2,6 +2,7 @@
 > Last updated: 2026-10-28
 
 ## Current State
+- 2026-12-18: branch feat/local-ai-stage1 (off sears/feat/vrs-ai-auto-review 8522f92) adds the optional Stage 1 "Use Local AI (beta)" checkbox for `VRS_LOCAL_AI_USERS` (HJABARK first). Needs VRS AI branch feat/local-ai-from-express live, else VRS AI drops `ai_engine` and runs standard. Tracking: staff note prefix `[VRS AI] Local AI requested` + activity event `vrs_local_ai_requested`. `VRS_AI_CALLS_ENABLED` is on in prod (Enzo, 2026-12-17); the 2026-11-05 "off" line below is stale.
 - 2026-12-10: branch feat/send-to-vrs-ai-review (local, off sears/feat/ahs-tech-form-few c7e1dad) adds "Send to VRS AI for review" (server/vrs-ai-review.ts, client/src/components/vrs-ai-review-button.tsx), flag VRS_AI_REVIEW_BUTTON_ENABLED off by default. VRS_AI_CALLS_ENABLED has been off since 2026-11-05.
 - Platform is deployed on Replit with PostgreSQL (Neon)
 - Warranty providers: Sears Protect, AHS, First American all live

@@ -4,6 +4,12 @@
 - [ ] Merge into the Replit workspace (may hold newer Replit Agent commits than sears/feat/ahs-tech-form-few).
 - [ ] Non-bridge tickets: VRS AI's result never comes back to Express (webhook 404s the unknown call id); decide if it should.
 
+## Open — Local AI at Stage 1 (2026-12-18)
+- [x] Optional "Use Local AI (beta)" checkbox, `VRS_LOCAL_AI_USERS`, server re-check, tracking note + activity event (branch feat/local-ai-stage1).
+- [ ] Set `VRS_LOCAL_AI_USERS=HJABARK` in Replit Secrets after the merge; republish.
+- [ ] Confirm VRS AI feat/local-ai-from-express is live before HJABARK uses it (an older VRS AI ignores `ai_engine`).
+- [ ] Optional: a "Local AI" tag on the ticket card (today the staff note shows it).
+
 ## Open — Stage 1 editor reports (2026-11-12)
 - [x] Technicians' failure-cause list (6) with mechanical-failure and infestation; FA "15 - 30 years".
 - [ ] VRS AI (Enzo's OK): add `_FAILURE_CAUSE_MAP` wording for mechanical-failure and infestation (router.py:344) so the agent doesn't speak the raw code.

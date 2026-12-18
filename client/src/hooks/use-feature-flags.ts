@@ -81,3 +81,16 @@ export function useFeatureFlags() {
     repairReplaceCalculatorEnabled: data?.repairReplaceCalculatorEnabled ?? false,
   };
 }
+
+// Stage 1 "Use Local AI (beta)": true only when the server lists this user in
+// VRS_LOCAL_AI_USERS (GET /api/vrs-ai/local-ai-access). False while loading,
+// on error, and for everyone else. The server re-checks on approve.
+export function useLocalAiAccess(enabled: boolean): boolean {
+  const { data } = useQuery<{ allowed: boolean }>({
+    queryKey: ["/api/vrs-ai/local-ai-access"],
+    staleTime: 5 * 60 * 1000,
+    enabled,
+    retry: false,
+  });
+  return enabled && data?.allowed === true;
+}

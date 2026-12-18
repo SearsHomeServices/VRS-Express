@@ -127,7 +127,9 @@ import { SmsPreview } from "@/components/sms-preview";
 import { buildSmsPreview } from "@/lib/smsPreview";
 import { parseVideoUrls } from "@/lib/videoUrls";
 import {
+  applyLocalAiChoice,
   getVrsAiApprovalCopy,
+  shouldOfferLocalAi,
   type VrsAiBridgeStatus,
 } from "@/lib/vrsAiBridge";
 import { VrsAiBridgePanel } from "@/components/vrs-ai-bridge-review";
@@ -135,7 +137,8 @@ import { parseServiceOrderProduct, ServiceOrderProductText, TechApplianceDetails
 import { techApplianceDetailsForTicket } from "@/lib/ahsReview";
 import { VrsAiBridgePhotos } from "@/components/vrs-ai-bridge-photos";
 import { VrsAiReviewButton } from "@/components/vrs-ai-review-button";
-import { useRepairReplaceCalculatorEnabled, useVrsAiCallsEnabled, useVrsBridgePhotoProxyEnabled } from "@/hooks/use-feature-flags";
+import { useLocalAiAccess, useRepairReplaceCalculatorEnabled, useVrsAiCallsEnabled, useVrsBridgePhotoProxyEnabled } from "@/hooks/use-feature-flags";
+import { Checkbox } from "@/components/ui/checkbox";
 import { VrsAiPilotTable } from "@/components/vrs-ai-pilot-table";
 import { VrsAiPilotClosedReview } from "@/components/vrs-ai-pilot-closed-review";
 import { isDevelopmentRuntime } from "@/lib/runtime-environment";
@@ -1197,6 +1200,18 @@ export default function AgentDashboard() {
     selectedSubmission?.vrsAi,
     vrsAiCallsEnabled,
   );
+  // Stage 1 "Use Local AI (beta)" (server/vrs-local-ai.ts): listed users
+  // only, default off, reset every time the confirm dialog opens.
+  const localAiAllowed = useLocalAiAccess(vrsAiCallsEnabled);
+  const [useLocalAi, setUseLocalAi] = useState(false);
+  const offerLocalAi = shouldOfferLocalAi({
+    action: selectedAction,
+    sendsToVrsAi,
+    allowed: localAiAllowed,
+  });
+  useEffect(() => {
+    if (confirmOpen) setUseLocalAi(false);
+  }, [confirmOpen]);
 
   // Tyler 2026-07-08 (perf) — batch-prefetch media tokens the moment the
   // selected ticket's media list is known (slim row carries photos/thumbs/
@@ -1874,6 +1889,7 @@ export default function AgentDashboard() {
     if ((selectedAction === "approve" || selectedAction === "approve_submission" || selectedAction === "approve_replacement_review" || selectedAction === "b2b_approved_replacement") && technicianMessage) {
       body.technicianMessage = technicianMessage;
     }
+    applyLocalAiChoice(body, { offered: offerLocalAi, checked: useLocalAi });
     processMutation.mutate({ submissionId: selectedSubmission.id, body });
     setConfirmOpen(false);
   };
@@ -5411,6 +5427,24 @@ export default function AgentDashboard() {
               <p className="text-xs font-medium text-muted-foreground mb-1">Internal Agent Notes:</p>
               <p className="text-sm">{agentNotes}</p>
             </div>
+          )}
+          {offerLocalAi && (
+            <label
+              className="mx-6 mb-2 flex items-start gap-2 rounded-md border border-dashed p-2 text-sm cursor-pointer"
+              data-testid="option-use-local-ai"
+            >
+              <Checkbox
+                checked={useLocalAi}
+                onCheckedChange={(checked) => setUseLocalAi(checked === true)}
+                data-testid="checkbox-use-local-ai"
+              />
+              <span>
+                <span className="font-medium">Use Local AI (beta)</span>
+                <span className="block text-xs text-muted-foreground">
+                  Optional. VRS AI places this call on Local AI when it is available, otherwise on the standard engine. Results come back the same way.
+                </span>
+              </span>
+            </label>
           )}
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="button-cancel-confirm">Cancel</AlertDialogCancel>
