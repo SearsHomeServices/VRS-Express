@@ -9,9 +9,11 @@ import { isValidVrsExpressCallbackUrl } from "./vrs-sasha-contract";
 export type VrsStageOneBridgeResult =
   | { kind: "not_applicable" }
   | { kind: "accepted"; dispatch: DispatchVrsAiResult }
+  // A ticket with no bridge row sent by sendWithoutBridge below.
+  | { kind: "direct_accepted"; callId: string; state: string }
   | {
       kind: "http_error";
-      status: 409 | 429 | 502 | 503;
+      status: 409 | 422 | 429 | 502 | 503;
       code: string;
       message: string;
     };
@@ -146,6 +148,10 @@ export interface VrsStageOneBridgeOptions {
     | undefined
     | Promise<VrsAuthorizeEnrichment | undefined>;
   signObjectPhotoUrl?: (objectPath: string) => Promise<string>;
+  // A ticket with no bridge row: send it anyway (Stage 1 "Send to VRS AI"
+  // for VRS_LOCAL_AI_USERS, server/vrs-stage-one-direct.ts). Runs only while
+  // VRS AI calls are on. Omitted: such a ticket takes the manual flow.
+  sendWithoutBridge?: () => Promise<VrsStageOneBridgeResult>;
   // VRS AI calls switch (isVrsAiCallsEnabled). When it returns false, every
   // ticket takes the manual Stage 1 flow, bridge row or not. Omitted: on.
   isCallsEnabled?: () => boolean;
@@ -158,7 +164,11 @@ export async function decideVrsStageOneBridge(
     return { kind: "not_applicable" };
   }
   const bridge = await options.store.getBySubmissionId(options.submissionId);
-  if (!bridge) return { kind: "not_applicable" };
+  if (!bridge) {
+    return options.sendWithoutBridge
+      ? options.sendWithoutBridge()
+      : { kind: "not_applicable" };
+  }
 
   const config = options.resolveConfig();
   if (!config) {

@@ -33,6 +33,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   failed result; message "VRS AI refused the request with HTTP 422 (CODE)" when the body
   has no message or detail).
 
+### Added - "Send to VRS AI" on every AHS / First American ticket for listed users (2026-12-18)
+- For users in `VRS_LOCAL_AI_USERS`, an AHS / First American authorization ticket with no
+  VRS AI bridge row (a technician ticket whose AHS details were never saved) now also
+  offers "Approve & Send to VRS AI" at Stage 1, so the Local AI checkbox is always there.
+  The confirm dialog has a "Send to VRS AI" checkbox (on by default, reset each time);
+  unticked, it is the old manual approval. Everyone else is unchanged.
+- server/vrs-stage-one-direct.ts (`sendStageOneWithoutBridge`, via the Stage 1 gate's new
+  `sendWithoutBridge` option, only while `VRS_AI_CALLS_ENABLED`): sends the best-effort
+  request (`buildVrsAiReviewPayload`) WITHOUT hold_for_review, adds the Local AI fields
+  when ticked, puts the accepted call id on a new app-origin `vrs_ai_calls` row
+  (`recordDirectVrsAiCall`, exported from vrs-ai-review.ts) so the result closes the
+  ticket, and writes a staff note `[VRS AI] Sent from Stage 1 by <ID> as call <id> ...`.
+  A VRS AI refusal (e.g. missing appliance age) is shown and Stage 1 is not approved; a
+  call VRS AI already has (409) is not approved over.
+- `PATCH /api/submissions/:id/process` `sendToVrsAi` (listed users only, re-checked).
+- tests/vrs-stage-one-direct.test.ts (in test:critical).
+
 ### Added - Optional "Use Local AI (beta)" at Stage 1 (2026-12-18)
 - The "Approve & Send to VRS AI" confirm dialog shows an optional checkbox "Use Local AI
   (beta)" (default off, reset each time the dialog opens) to users listed in the new

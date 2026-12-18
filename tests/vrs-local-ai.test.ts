@@ -173,11 +173,13 @@ describe("wiring", () => {
 
   it("the process route accepts useLocalAi and resolves it against the session user's login ID", () => {
     expect(routes).toContain("useLocalAi: z.boolean().optional(),");
-    expect(routes).toMatch(/const localAiFields = action === "approve_submission" && useLocalAi === true\s+\? resolveLocalAiEngineFields\(\{\s+requested: useLocalAi,\s+loginId: \(await storage\.getUser\(authReq\.user!\.id\)\)\?\.racId,/);
+    expect(routes).toMatch(/const stageOneLoginId = action === "approve_submission" && \(useLocalAi === true \|\| sendToVrsAi === true\)\s+\? \(await storage\.getUser\(authReq\.user!\.id\)\)\?\.racId \?\? undefined/);
+    expect(routes).toContain("? resolveLocalAiEngineFields({ requested: useLocalAi, loginId: stageOneLoginId })");
   });
 
   it("only the Stage 1 send gets extraFields, and only with resolved fields", () => {
-    expect(routes.match(/extraFields: \{ \.\.\.localAiFields \}/g)).toHaveLength(1);
+    // The bridge send and the no-bridge send (sendStageOneWithoutBridge).
+    expect(routes.match(/extraFields: \{ \.\.\.localAiFields \}/g)).toHaveLength(2);
     expect(routes).toContain("...(localAiFields ? { extraFields: { ...localAiFields } } : {}),");
     expect(routes).toMatch(/\/\/ change, best-effort, never blocks the approve\)\.\s+if \(localAiFields && localAiCallId\) \{\s+await recordLocalAiRequest\(/);
   });
@@ -190,7 +192,7 @@ describe("wiring", () => {
   it("the dialog shows the checkbox only when offered and resets it on open", () => {
     expect(dashboard).toContain("{offerLocalAi && (");
     expect(dashboard).toContain('data-testid="checkbox-use-local-ai"');
-    expect(dashboard).toMatch(/useEffect\(\(\) => \{\s+if \(confirmOpen\) setUseLocalAi\(false\);\s+\}, \[confirmOpen\]\);/);
-    expect(dashboard).toContain("applyLocalAiChoice(body, { offered: offerLocalAi, checked: useLocalAi });");
+    expect(dashboard).toMatch(/if \(confirmOpen\) \{\s+setUseLocalAi\(false\);/);
+    expect(dashboard).toMatch(/applyStageOneVrsAiChoices\(body, \{[\s\S]*?offerLocalAi,\s+useLocalAi,\s+\}\);/);
   });
 });

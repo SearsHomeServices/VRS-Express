@@ -33,6 +33,7 @@ export default defineConfig({
       "tests/vrs-ai-auto-review.test.ts",
       "tests/vrs-ai-review.test.ts",
       "tests/vrs-local-ai.test.ts",
+      "tests/vrs-stage-one-direct.test.ts",
       "tests/vrs-admin-audit.test.ts",
       "tests/vrs-admin-media.test.ts",
       "tests/vrs-agent-media.test.ts",

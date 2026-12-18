@@ -1,3 +1,7 @@
+## 2026-12-18 — Listed users can send any AHS/FA ticket to VRS AI from Stage 1
+- **Decision:** for `VRS_LOCAL_AI_USERS`, an AHS/FA authorization ticket with no bridge row is sent to VRS AI at Stage 1 with the best-effort payload (same builder as the review send), not held, and its call id recorded on an app-origin bridge row. A "Send to VRS AI" checkbox (default on) lets the user fall back to the manual approval. VRS AI validates; a refusal blocks the approve with VRS AI's message.
+- **Why:** Enzo (2026-12-18): "make sure there's always a send to vrs ai and then the local ai button at the end of all FA and AHS tickets, for that one user." Tech tickets without saved AHS details otherwise had no VRS AI path, so no Local AI choice.
+
 ## 2026-12-18 — Local AI choice at Stage 1, per-user list, no schema change
 - **Decision:** the engine choice lives at Express Stage 1 "Approve & Send to VRS AI" as an optional, default-off checkbox, shown only to login IDs in `VRS_LOCAL_AI_USERS` and re-checked by the server. It adds `ai_engine` / `ai_engine_requested_by` to that one request through `extraFields`. Tracked by a staff-only note and an `agent_activity_log` event, not a column.
 - **Why:** Enzo (2026-12-18, relayed by the VRS AI session): tickets now go straight to a VRS AI call from Stage 1, so the VRS AI dashboard's "Run on" switch isn't reached; start with HJABARK only, add people with no code change, same analytics. Schema changes must stay additive and none was needed.

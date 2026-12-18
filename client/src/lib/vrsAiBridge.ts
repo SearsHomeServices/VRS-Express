@@ -1,3 +1,5 @@
+import { isVrsAiWarrantyType } from "@shared/warranty";
+
 export interface VrsAiBridgeStatus {
   callId: string;
   contractVersion: "v5" | "v8" | "v9";
@@ -62,15 +64,18 @@ export interface VrsAiBridgeStatus {
 
 // callsEnabled: GET /api/config vrsAiCallsEnabled. Off, a bridge ticket is
 // approved like any other (manual authorization).
+// sendsWithoutBridge: a listed user's AHS / First American ticket with no
+// bridge row that will be sent anyway (canSendToVrsAiWithoutBridge, ticked).
 export function getVrsAiApprovalCopy(
   bridge: VrsAiBridgeStatus | null | undefined,
   callsEnabled: boolean,
+  sendsWithoutBridge = false,
 ): {
   button: string;
   confirmTitle: string;
   confirmAction: string;
 } {
-  if (bridge && callsEnabled) {
+  if ((bridge && callsEnabled) || sendsWithoutBridge) {
     return {
       button: "Approve & Send to VRS AI",
       confirmTitle: "Approve & Send to VRS AI",
@@ -104,4 +109,38 @@ export function applyLocalAiChoice(
 ): Record<string, unknown> {
   if (options.offered && options.checked) body.useLocalAi = true;
   return body;
+}
+
+// "Send to VRS AI" on an AHS / First American authorization ticket with no
+// bridge row (server/vrs-stage-one-direct.ts): listed users only
+// (VRS_LOCAL_AI_USERS), only while VRS AI calls are on.
+export function canSendToVrsAiWithoutBridge(options: {
+  callsEnabled: boolean;
+  hasBridge: boolean;
+  allowed: boolean;
+  warrantyType: string | null | undefined;
+  requestType: string | null | undefined;
+}): boolean {
+  return (
+    options.callsEnabled &&
+    !options.hasBridge &&
+    options.allowed &&
+    options.requestType === "authorization" &&
+    isVrsAiWarrantyType(options.warrantyType)
+  );
+}
+
+// Both Stage 1 choices for the /process body; nothing is added unless the
+// choice was offered and ticked.
+export function applyStageOneVrsAiChoices(
+  body: Record<string, unknown>,
+  options: {
+    offerSendWithoutBridge: boolean;
+    sendWithoutBridge: boolean;
+    offerLocalAi: boolean;
+    useLocalAi: boolean;
+  },
+): Record<string, unknown> {
+  if (options.offerSendWithoutBridge && options.sendWithoutBridge) body.sendToVrsAi = true;
+  return applyLocalAiChoice(body, { offered: options.offerLocalAi, checked: options.useLocalAi });
 }

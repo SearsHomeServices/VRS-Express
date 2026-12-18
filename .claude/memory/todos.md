@@ -9,6 +9,8 @@
 - [ ] Set `VRS_LOCAL_AI_USERS=HJABARK` in Replit Secrets after the merge; republish.
 - [ ] Confirm VRS AI feat/local-ai-from-express is live before HJABARK uses it (an older VRS AI ignores `ai_engine`).
 - [ ] Optional: a "Local AI" tag on the ticket card (today the staff note shows it).
+- [x] "Send to VRS AI" for listed users on AHS/FA tickets with no bridge row (server/vrs-stage-one-direct.ts).
+- [ ] Watch HJABARK's first no-bridge sends: VRS AI gets only what the ticket has (no saved AHS details), so check refusals and call quality.
 
 ## Open — Stage 1 editor reports (2026-11-12)
 - [x] Technicians' failure-cause list (6) with mechanical-failure and infestation; FA "15 - 30 years".

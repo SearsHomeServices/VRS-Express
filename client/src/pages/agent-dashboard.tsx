@@ -127,7 +127,8 @@ import { SmsPreview } from "@/components/sms-preview";
 import { buildSmsPreview } from "@/lib/smsPreview";
 import { parseVideoUrls } from "@/lib/videoUrls";
 import {
-  applyLocalAiChoice,
+  applyStageOneVrsAiChoices,
+  canSendToVrsAiWithoutBridge,
   getVrsAiApprovalCopy,
   shouldOfferLocalAi,
   type VrsAiBridgeStatus,
@@ -1195,14 +1196,28 @@ export default function AgentDashboard() {
   // Stage 1 approval sends this ticket to VRS AI only while VRS AI calls are
   // on (VRS_AI_CALLS_ENABLED); otherwise it is the manual flow.
   const vrsAiCallsEnabled = useVrsAiCallsEnabled();
-  const sendsToVrsAi = vrsAiCallsEnabled && !!selectedSubmission?.vrsAi;
+  // VRS_LOCAL_AI_USERS only (server/vrs-local-ai.ts): the "Use Local AI
+  // (beta)" choice, and "Send to VRS AI" on AHS / First American tickets with
+  // no bridge row (server/vrs-stage-one-direct.ts). Both reset every time the
+  // confirm dialog opens: Local AI off, Send to VRS AI on.
+  const localAiAllowed = useLocalAiAccess(vrsAiCallsEnabled);
+  const sendWithoutBridgeAvailable = canSendToVrsAiWithoutBridge({
+    callsEnabled: vrsAiCallsEnabled,
+    hasBridge: !!selectedSubmission?.vrsAi,
+    allowed: localAiAllowed,
+    warrantyType: selectedSubmission?.warrantyType,
+    requestType: selectedSubmission?.requestType,
+  });
+  const [sendToVrsAiWithoutBridge, setSendToVrsAiWithoutBridge] = useState(true);
+  const sendsToVrsAi =
+    (vrsAiCallsEnabled && !!selectedSubmission?.vrsAi) ||
+    (sendWithoutBridgeAvailable && sendToVrsAiWithoutBridge);
   const vrsAiApprovalCopy = getVrsAiApprovalCopy(
     selectedSubmission?.vrsAi,
     vrsAiCallsEnabled,
+    sendWithoutBridgeAvailable && sendToVrsAiWithoutBridge,
   );
-  // Stage 1 "Use Local AI (beta)" (server/vrs-local-ai.ts): listed users
-  // only, default off, reset every time the confirm dialog opens.
-  const localAiAllowed = useLocalAiAccess(vrsAiCallsEnabled);
+  const offerSendWithoutBridge = selectedAction === "approve_submission" && sendWithoutBridgeAvailable;
   const [useLocalAi, setUseLocalAi] = useState(false);
   const offerLocalAi = shouldOfferLocalAi({
     action: selectedAction,
@@ -1210,7 +1225,10 @@ export default function AgentDashboard() {
     allowed: localAiAllowed,
   });
   useEffect(() => {
-    if (confirmOpen) setUseLocalAi(false);
+    if (confirmOpen) {
+      setUseLocalAi(false);
+      setSendToVrsAiWithoutBridge(true);
+    }
   }, [confirmOpen]);
 
   // Tyler 2026-07-08 (perf) — batch-prefetch media tokens the moment the
@@ -1889,7 +1907,12 @@ export default function AgentDashboard() {
     if ((selectedAction === "approve" || selectedAction === "approve_submission" || selectedAction === "approve_replacement_review" || selectedAction === "b2b_approved_replacement") && technicianMessage) {
       body.technicianMessage = technicianMessage;
     }
-    applyLocalAiChoice(body, { offered: offerLocalAi, checked: useLocalAi });
+    applyStageOneVrsAiChoices(body, {
+      offerSendWithoutBridge,
+      sendWithoutBridge: sendToVrsAiWithoutBridge,
+      offerLocalAi,
+      useLocalAi,
+    });
     processMutation.mutate({ submissionId: selectedSubmission.id, body });
     setConfirmOpen(false);
   };
@@ -5427,6 +5450,24 @@ export default function AgentDashboard() {
               <p className="text-xs font-medium text-muted-foreground mb-1">Internal Agent Notes:</p>
               <p className="text-sm">{agentNotes}</p>
             </div>
+          )}
+          {offerSendWithoutBridge && (
+            <label
+              className="mx-6 mb-2 flex items-start gap-2 rounded-md border border-dashed p-2 text-sm cursor-pointer"
+              data-testid="option-send-to-vrs-ai"
+            >
+              <Checkbox
+                checked={sendToVrsAiWithoutBridge}
+                onCheckedChange={(checked) => setSendToVrsAiWithoutBridge(checked === true)}
+                data-testid="checkbox-send-to-vrs-ai"
+              />
+              <span>
+                <span className="font-medium">Send to VRS AI</span>
+                <span className="block text-xs text-muted-foreground">
+                  VRS AI calls the warranty company with what this ticket has. Untick to approve manually and call yourself.
+                </span>
+              </span>
+            </label>
           )}
           {offerLocalAi && (
             <label

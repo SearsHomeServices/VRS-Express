@@ -54,6 +54,7 @@ import {
   type LocalAiTrackingEntry,
 } from "./vrs-local-ai";
 import { createVrsAiAutoReview, isVrsAiHeldReviewTicket } from "./vrs-ai-auto-review";
+import { sendStageOneWithoutBridge } from "./vrs-stage-one-direct";
 import { registerRepairReplaceApi } from "./repair-replace-api";
 import { loadRepairReplacePrefill } from "./repair-replace-prefill";
 import { lookupWomRepairFacts } from "./services/wom-repair-facts";
@@ -3161,6 +3162,9 @@ export async function registerRoutes(
     // Stage 1 "Use Local AI (beta)" (server/vrs-local-ai.ts). Honored only
     // for users in VRS_LOCAL_AI_USERS; ignored otherwise.
     useLocalAi: z.boolean().optional(),
+    // Stage 1 "Send to VRS AI" on an AHS / First American ticket with no
+    // bridge row (server/vrs-stage-one-direct.ts). Same user list.
+    sendToVrsAi: z.boolean().optional(),
   });
 
   // Named handler (2026-07-21): also invoked by the external v1 decision
@@ -3202,7 +3206,7 @@ export async function registerRoutes(
         return res.status(403).json({ error: "This ticket is not assigned to you" });
       }
 
-      const { action, rejectionReasons, rejectedMedia, agentNotes, technicianMessage, invalidReason, invalidInstructions, expectedVsActual, coachingNotes, useLocalAi } = parsed.data;
+      const { action, rejectionReasons, rejectedMedia, agentNotes, technicianMessage, invalidReason, invalidInstructions, expectedVsActual, coachingNotes, useLocalAi, sendToVrsAi } = parsed.data;
       let { authCode } = parsed.data;
 
       // Tyler 2026-06-27 (Stage-2 six outcomes): previously, once a submission
@@ -3251,15 +3255,18 @@ export async function registerRoutes(
         return res.status(400).json({ error: "Invalid reason is required" });
       }
 
-      // "Use Local AI (beta)" (server/vrs-local-ai.ts): only a literal true
-      // from a listed user adds ai_engine to the Stage 1 VRS AI request;
-      // anything else sends today's request.
-      const localAiFields = action === "approve_submission" && useLocalAi === true
-        ? resolveLocalAiEngineFields({
-            requested: useLocalAi,
-            loginId: (await storage.getUser(authReq.user!.id))?.racId,
-          })
+      // VRS_LOCAL_AI_USERS only (server/vrs-local-ai.ts), Stage 1 only:
+      //   useLocalAi: a literal true adds ai_engine to the VRS AI request.
+      //   sendToVrsAi: a literal true sends an AHS / First American ticket
+      //     with no bridge row to VRS AI (server/vrs-stage-one-direct.ts).
+      // Anything else, or anyone else: today's Stage 1 approval.
+      const stageOneLoginId = action === "approve_submission" && (useLocalAi === true || sendToVrsAi === true)
+        ? (await storage.getUser(authReq.user!.id))?.racId ?? undefined
         : undefined;
+      const localAiFields = action === "approve_submission" && useLocalAi === true
+        ? resolveLocalAiEngineFields({ requested: useLocalAi, loginId: stageOneLoginId })
+        : undefined;
+      const sendsWithoutBridge = action === "approve_submission" && sendToVrsAi === true && isLocalAiUser(stageOneLoginId);
       let localAiCallId: string | undefined;
 
       // Bridge-backed AHS tickets cross the human-in-the-loop boundary here.
@@ -3305,6 +3312,18 @@ export async function registerRoutes(
             ),
           dispatch: dispatchVrsAiForSubmission,
           isCallsEnabled: isVrsAiCallsEnabled,
+          sendWithoutBridge: sendsWithoutBridge
+            ? async () => {
+                const direct = await sendStageOneWithoutBridge(
+                  vrsAiReviewDeps,
+                  submission,
+                  { id: authReq.user!.id, role: authReq.user!.role, loginId: stageOneLoginId ?? "" },
+                  localAiFields ? { extraFields: { ...localAiFields } } : undefined,
+                );
+                if (localAiFields && direct.kind === "direct_accepted") localAiCallId = direct.callId;
+                return direct;
+              }
+            : undefined,
         }, (bridgeError) => {
           res.status(bridgeError.status).json({
             error: bridgeError.message,

@@ -80,7 +80,7 @@ export interface VrsAiReviewStatus {
   via: "bridge" | "direct" | null;
 }
 
-type ReviewSubmission = Pick<
+export type ReviewSubmission = Pick<
   Submission,
   | "id"
   | "technicianId"
@@ -507,9 +507,24 @@ async function recordDirectReviewCall(
   providerCallId: string,
   held: boolean,
 ): Promise<NonNullable<Extract<VrsAiReviewSendResult, { kind: "sent" }>["bridgeRow"]>> {
+  if (!held) return "skipped";
+  return recordDirectVrsAiCall(deps, submission, technician, payload, providerCallId, VRS_AI_REVIEW_BRIDGE_STATE);
+}
+
+// Puts a VRS AI call id accepted without a bridge row on a new app-origin
+// bridge row (state as given) so VRS AI's results reach the ticket. Also
+// used by the Stage 1 send without a bridge row (server/vrs-stage-one-direct.ts).
+// AHS / First American authorization tickets only. Never throws.
+export async function recordDirectVrsAiCall(
+  deps: Pick<VrsAiReviewDeps, "store">,
+  submission: ReviewSubmission,
+  technician: { name?: string | null; racId?: string | null } | undefined,
+  payload: Record<string, unknown>,
+  providerCallId: string,
+  state: string,
+): Promise<NonNullable<Extract<VrsAiReviewSendResult, { kind: "sent" }>["bridgeRow"]>> {
   if (
     !deps.store.recordAcceptedReviewCall ||
-    !held ||
     submission.requestType !== "authorization" ||
     !isVrsAiWarrantyType(submission.warrantyType)
   ) {
@@ -534,7 +549,7 @@ async function recordDirectReviewCall(
     callbackSecretSalt: "",
   };
   try {
-    const recorded = await deps.store.recordAcceptedReviewCall(intake, providerCallId, VRS_AI_REVIEW_BRIDGE_STATE);
+    const recorded = await deps.store.recordAcceptedReviewCall(intake, providerCallId, state);
     if (recorded.kind === "conflict") {
       console.warn(
         `[vrs-ai-review] submission ${submission.id}: VRS AI call ${providerCallId} not recorded; bridge row ${recorded.record.id} (submission ${recorded.record.submissionId}) conflicts`,
